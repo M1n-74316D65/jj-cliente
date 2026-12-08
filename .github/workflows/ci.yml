@@ -90,10 +90,10 @@ jobs:
           JJ_SPEC: ${{ matrix.jj }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $triple = if ($env:RUNNER_ARCH -eq 'ARM64') {
-            'aarch64-pc-windows-msvc'
-          } else {
-            'x86_64-pc-windows-msvc'
+          switch ($env:RUNNER_ARCH) {
+            'X64'   { $triple = 'x86_64-pc-windows-msvc' }
+            'ARM64' { $triple = 'aarch64-pc-windows-msvc' }
+            default { throw "Unsupported Windows runner architecture: $($env:RUNNER_ARCH)" }
           }
 
           if ($env:JJ_SPEC -eq 'latest') {
@@ -119,7 +119,7 @@ jobs:
 
           $jjExe = Join-Path $binDir 'jj.exe'
           if (-not (Test-Path $jjExe)) {
-            $found = Get-ChildItem -Path $binDir -Filter 'jj.exe' -Recurse | Select-Object -First 1
+            $found = Get-ChildItem -Path $binDir -Filter 'jj.exe' -File -Recurse | Select-Object -First 1
             if (-not $found) {
               throw "jj.exe not found after extracting $asset"
             }
@@ -166,7 +166,12 @@ jobs:
             echo "::error::jj-cliente size ${size} bytes exceeds 20971520 byte budget"
             exit 1
           fi
-          "${dist_dir}/jj-cliente" --version
+          ver_out="$("${dist_dir}/jj-cliente" --version)"
+          echo "$ver_out"
+          if ! grep -E -q '\(jj [0-9]+\.[0-9]+\.[0-9]+\)' <<< "$ver_out"; then
+            echo "::error::unexpected --version output (missing valid jj semver): ${ver_out}"
+            exit 1
+          fi
 
       - name: Build release binaries and enforce size budget (Windows)
         if: runner.os == 'Windows'
@@ -190,8 +195,12 @@ jobs:
           if ($size -ge 20971520) {
             throw "jj-cliente.exe size $size bytes exceeds 20971520 byte budget"
           }
-          & $clienteBin --version
+          $verOut = (& $clienteBin --version) | Out-String
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host $verOut.Trim()
+          if ($verOut -notmatch '\(jj \d+\.\d+\.\d+\)') {
+            throw "unexpected --version output (missing valid jj semver): $verOut"
+          }
 
   vet:
     name: Vet (3 GOOS + mygo vet)
@@ -213,6 +222,8 @@ jobs:
           GOOS=darwin CGO_ENABLED=0 go vet ./...
 
       - name: Run mygo vet
+        env:
+          CGO_ENABLED: "0"
         run: go tool mygo vet .
 
   xvfb-smoke:
@@ -265,12 +276,12 @@ jobs:
           rc=$?
           set -e
           echo "xvfb-run exit code: ${rc}"
-          if [ "$rc" -ne 124 ] && [ "$rc" -ne 0 ]; then
-            echo "::error::xvfb-smoke exited unexpectedly with status ${rc}"
+          if [ "$rc" -ne 124 ]; then
+            echo "::error::xvfb-smoke expected timeout exit 124 (alive in GTK4 event loop), got status ${rc}"
             cat "$log_file"
             exit 1
           fi
-          if grep -E -q 'panic:|fatal error:|Gtk-CRITICAL' "$log_file"; then
+          if grep -E -q 'panic:|fatal error:|Gtk-CRITICAL|Gdk-CRITICAL|GLib-GObject-CRITICAL|Gtk-ERROR' "$log_file"; then
             echo "::error::fatal runtime or GTK error detected in xvfb-smoke output"
             cat "$log_file"
             exit 1
@@ -280,7 +291,6 @@ jobs:
   nightly-jj-main:
     name: Nightly jj main Compatibility
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    continue-on-error: ${{ github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -307,6 +317,7 @@ jobs:
         with:
           workspaces: ${{ runner.temp }}/jj-src
           cache-targets: true
+          cache-bin: false
 
       - name: Install jj from upstream main
         run: |
