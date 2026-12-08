@@ -1,0 +1,374 @@
+package jj
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Result holds the captured output and execution metadata of a Runner call.
+type Result struct {
+	Stdout   []byte
+	Stderr   []byte
+	Command  string
+	Duration time.Duration
+}
+
+// Invocation records a single executed jj CLI invocation for diagnostics and command logs.
+type Invocation struct {
+	Timestamp time.Time
+	Args      []string
+	Duration  time.Duration
+	ExitCode  int
+	Stderr    string
+}
+
+// StreamFunc receives a single stdout line (without trailing CR/LF) during Runner.Stream.
+type StreamFunc func(line []byte) error
+
+// Runner executes read, write, and streaming Jujutsu CLI operations.
+type Runner interface {
+	Read(ctx context.Context, args ...string) (Result, error)
+	Write(ctx context.Context, args ...string) (Result, error)
+	Stream(ctx context.Context, fn StreamFunc, args ...string) (Result, error)
+}
+
+// ExecRunner executes jj subprocesses with per-invocation TOML safety overrides,
+// process-group/job-object cancellation, and exit-0 stderr capture.
+type ExecRunner struct {
+	Bin          string
+	Repo         string
+	GitBin       string
+	ExtraEnv     []string
+	ReadOnlyAtOp bool
+	OnRecord     func(Invocation)
+}
+
+// Read executes a read-only jj command with --ignore-working-copy and forced safety overrides.
+func (r *ExecRunner) Read(ctx context.Context, args ...string) (Result, error) {
+	return r.runBuffered(ctx, true, args...)
+}
+
+// Write executes a mutating jj command unless ReadOnlyAtOp or --at-op is active,
+// in which case it fails locally with *CLIError{Kind: ErrReadOnlyAtOp} without spawning.
+func (r *ExecRunner) Write(ctx context.Context, args ...string) (Result, error) {
+	if r == nil {
+		return Result{}, errors.New("jj: nil ExecRunner")
+	}
+	if r.ReadOnlyAtOp || hasAtOpFlag(args) {
+		return Result{}, &CLIError{
+			Kind:     ErrReadOnlyAtOp,
+			Args:     copyStrings(args),
+			ExitCode: -1,
+			Stderr:   "write operations are disabled in read-only --at-op mode",
+		}
+	}
+	return r.runBuffered(ctx, false, args...)
+}
+
+// Stream executes a read-only jj command and delivers stdout lines incrementally to fn.
+func (r *ExecRunner) Stream(ctx context.Context, fn StreamFunc, args ...string) (Result, error) {
+	if r == nil {
+		return Result{}, errors.New("jj: nil ExecRunner")
+	}
+	if strings.TrimSpace(r.Bin) == "" {
+		return Result{}, errors.New("jj binary path is empty")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+
+	fullArgs := r.buildArgs(true, args)
+	cmdStr := formatCommand(r.Bin, fullArgs)
+	cmd := exec.Command(r.Bin, fullArgs...)
+	prepareCmd(cmd)
+	if len(r.ExtraEnv) > 0 {
+		cmd.Env = mergeEnv(os.Environ(), r.ExtraEnv)
+	}
+
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return Result{Command: cmdStr}, fmt.Errorf("create stdout pipe for %s: %w", r.Bin, err)
+	}
+	var stderrBuf bytes.Buffer
+	cmd.Stderr = &stderrBuf
+
+	startTime := time.Now()
+	if err := cmd.Start(); err != nil {
+		dur := time.Since(startTime)
+		r.record(startTime, fullArgs, dur, -1, err.Error())
+		return Result{Command: cmdStr, Duration: dur}, fmt.Errorf("start %s: %w", r.Bin, err)
+	}
+
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	ctrl := attachProcess(cmd)
+	watchDone := startCancelWatcher(runCtx, ctrl)
+
+	var cbErr error
+	reader := bufio.NewReader(stdoutPipe)
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			trimmed := trimLineEnding(line)
+			if runCtx.Err() == nil && fn != nil {
+				if err := fn(trimmed); err != nil {
+					cbErr = err
+					cancelRun()
+					break
+				}
+			}
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) && runCtx.Err() == nil && cbErr == nil {
+				cbErr = readErr
+				cancelRun()
+			}
+			break
+		}
+		if runCtx.Err() != nil {
+			break
+		}
+	}
+
+	// Drain pipe before Wait per os/exec StdoutPipe contract.
+	if cbErr != nil || ctx.Err() != nil {
+		_, _ = io.Copy(io.Discard, reader)
+	}
+
+	waitErr := cmd.Wait()
+	ctrl.markDone()
+	<-watchDone
+
+	dur := time.Since(startTime)
+	stderrBytes := stderrBuf.Bytes()
+	res := Result{
+		Stderr:   stderrBytes,
+		Command:  cmdStr,
+		Duration: dur,
+	}
+
+	exitCode := exitCodeFromWait(waitErr)
+	r.record(startTime, fullArgs, dur, exitCode, string(stderrBytes))
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return res, ctxErr
+	}
+	if cbErr != nil {
+		return res, cbErr
+	}
+	if waitErr != nil {
+		return res, ClassifyError(fullArgs, exitCode, string(stderrBytes))
+	}
+	return res, nil
+}
+
+func (r *ExecRunner) runBuffered(ctx context.Context, ignoreWorkingCopy bool, args ...string) (Result, error) {
+	if r == nil {
+		return Result{}, errors.New("jj: nil ExecRunner")
+	}
+	if strings.TrimSpace(r.Bin) == "" {
+		return Result{}, errors.New("jj binary path is empty")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+
+	fullArgs := r.buildArgs(ignoreWorkingCopy, args)
+	cmdStr := formatCommand(r.Bin, fullArgs)
+	cmd := exec.Command(r.Bin, fullArgs...)
+	prepareCmd(cmd)
+	if len(r.ExtraEnv) > 0 {
+		cmd.Env = mergeEnv(os.Environ(), r.ExtraEnv)
+	}
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout = &stdoutBuf
+	cmd.Stderr = &stderrBuf
+
+	startTime := time.Now()
+	if err := cmd.Start(); err != nil {
+		dur := time.Since(startTime)
+		r.record(startTime, fullArgs, dur, -1, err.Error())
+		return Result{Command: cmdStr, Duration: dur}, fmt.Errorf("start %s: %w", r.Bin, err)
+	}
+
+	ctrl := attachProcess(cmd)
+	watchDone := startCancelWatcher(ctx, ctrl)
+
+	waitErr := cmd.Wait()
+	ctrl.markDone()
+	<-watchDone
+
+	dur := time.Since(startTime)
+	stdoutBytes := stdoutBuf.Bytes()
+	stderrBytes := stderrBuf.Bytes()
+	res := Result{
+		Stdout:   stdoutBytes,
+		Stderr:   stderrBytes,
+		Command:  cmdStr,
+		Duration: dur,
+	}
+
+	exitCode := exitCodeFromWait(waitErr)
+	r.record(startTime, fullArgs, dur, exitCode, string(stderrBytes))
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return res, ctxErr
+	}
+	if waitErr != nil {
+		return res, ClassifyError(fullArgs, exitCode, string(stderrBytes))
+	}
+	return res, nil
+}
+
+func startCancelWatcher(ctx context.Context, ctrl *procController) <-chan struct{} {
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		select {
+		case <-ctx.Done():
+			ctrl.terminate()
+		case <-ctrl.doneCh:
+		}
+	}()
+	return watchDone
+}
+
+func (r *ExecRunner) buildArgs(ignoreWorkingCopy bool, args []string) []string {
+	gitBin := strings.TrimSpace(r.GitBin)
+	if gitBin == "" {
+		gitBin = "git"
+	}
+
+	out := make([]string, 0, 17+len(args))
+	if ignoreWorkingCopy {
+		out = append(out, "--ignore-working-copy")
+	}
+	out = append(out, "--color=never", "--no-pager")
+	if strings.TrimSpace(r.Repo) != "" {
+		out = append(out, "-R", r.Repo)
+	}
+	out = append(out, ConfigKV("ui.log-word-wrap", "false")...)
+	out = append(out, ConfigStringArgs("ui.paginate", "never")...)
+	out = append(out, ConfigStringArgs("ui.graph.style", "curved")...)
+	out = append(out, ConfigStringArgs("fsmonitor.backend", "none")...)
+	out = append(out, ConfigStringArgs("ui.diff-formatter", ":git")...)
+	out = append(out, ConfigStringArgs("git.executable-path", gitBin)...)
+	out = append(out, args...)
+	return out
+}
+
+func (r *ExecRunner) record(ts time.Time, args []string, dur time.Duration, code int, stderr string) {
+	if r.OnRecord == nil {
+		return
+	}
+	r.OnRecord(Invocation{
+		Timestamp: ts,
+		Args:      copyStrings(args),
+		Duration:  dur,
+		ExitCode:  code,
+		Stderr:    stderr,
+	})
+}
+
+func exitCodeFromWait(err error) int {
+	if err == nil {
+		return 0
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	return -1
+}
+
+func hasAtOpFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "--at-op" || a == "--at-operation" ||
+			strings.HasPrefix(a, "--at-op=") || strings.HasPrefix(a, "--at-operation=") {
+			return true
+		}
+	}
+	return false
+}
+
+func trimLineEnding(line []byte) []byte {
+	line = bytes.TrimSuffix(line, []byte("\n"))
+	return bytes.TrimSuffix(line, []byte("\r"))
+}
+
+func copyStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+
+func formatCommand(bin string, args []string) string {
+	var b strings.Builder
+	b.WriteString(quoteCommandToken(bin))
+	for _, a := range args {
+		b.WriteByte(' ')
+		b.WriteString(quoteCommandToken(a))
+	}
+	return b.String()
+}
+
+func quoteCommandToken(s string) string {
+	if s == "" || strings.ContainsAny(s, " \t\n\r\"'\\") {
+		return strconv.Quote(s)
+	}
+	return s
+}
+
+func mergeEnv(base, extra []string) []string {
+	index := make(map[string]int, len(base)+len(extra))
+	out := make([]string, 0, len(base)+len(extra))
+
+	add := func(entry string) {
+		k, _, ok := strings.Cut(entry, "=")
+		if !ok || k == "" {
+			return
+		}
+		normKey := k
+		if runtime.GOOS == "windows" {
+			normKey = strings.ToUpper(k)
+		}
+		if pos, exists := index[normKey]; exists {
+			out[pos] = entry
+			return
+		}
+		index[normKey] = len(out)
+		out = append(out, entry)
+	}
+
+	for _, e := range base {
+		add(e)
+	}
+	for _, e := range extra {
+		add(e)
+	}
+	return out
+}
