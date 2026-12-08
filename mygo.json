@@ -1,0 +1,9 @@
+{
+  "name": "jj-cliente",
+  "slug": "jj-cliente",
+  "identifier": "io.github.m1n74316d65.jjcliente",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "main": "./cmd/jj-cliente",
+  "out": "build"
+}
