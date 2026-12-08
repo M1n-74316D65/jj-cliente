@@ -1,0 +1,330 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }}, jj ${{ matrix.jj }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        jj: ["0.48.0", "latest"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go 1.27.3
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.3'
+
+      - name: Install jj (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JJ_SPEC: ${{ matrix.jj }}
+        run: |
+          set -euo pipefail
+          case "${RUNNER_OS}-${RUNNER_ARCH}" in
+            Linux-X64)    triple="x86_64-unknown-linux-musl" ;;
+            Linux-ARM64)  triple="aarch64-unknown-linux-musl" ;;
+            macOS-ARM64)  triple="aarch64-apple-darwin" ;;
+            macOS-X64)    triple="x86_64-apple-darwin" ;;
+            *)
+              echo "::error::Unsupported Unix runner ${RUNNER_OS}-${RUNNER_ARCH}"
+              exit 1
+              ;;
+          esac
+
+          if [ "$JJ_SPEC" = "latest" ]; then
+            tag="$(gh api repos/jj-vcs/jj/releases/latest --jq '.tag_name')"
+          else
+            tag="v${JJ_SPEC}"
+          fi
+          if [ -z "$tag" ]; then
+            echo "::error::Failed to resolve jj release tag for '${JJ_SPEC}'"
+            exit 1
+          fi
+
+          asset="jj-${tag}-${triple}.tar.gz"
+          dl_dir="${RUNNER_TEMP}/jj-dl"
+          bin_dir="${RUNNER_TEMP}/jjbin"
+          mkdir -p "$dl_dir" "$bin_dir"
+
+          gh release download "$tag" -R jj-vcs/jj -p "$asset" -D "$dl_dir" --clobber
+          tar -xzf "${dl_dir}/${asset}" -C "$bin_dir"
+
+          if [ ! -x "${bin_dir}/jj" ]; then
+            found="$(find "$bin_dir" -type f -name jj | head -n 1 || true)"
+            if [ -z "$found" ]; then
+              echo "::error::jj binary not found after extracting ${asset}"
+              exit 1
+            fi
+            cp "$found" "${bin_dir}/jj"
+          fi
+          chmod +x "${bin_dir}/jj"
+          echo "$bin_dir" >> "$GITHUB_PATH"
+
+      - name: Install jj (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JJ_SPEC: ${{ matrix.jj }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $triple = if ($env:RUNNER_ARCH -eq 'ARM64') {
+            'aarch64-pc-windows-msvc'
+          } else {
+            'x86_64-pc-windows-msvc'
+          }
+
+          if ($env:JJ_SPEC -eq 'latest') {
+            $rawTag = gh api repos/jj-vcs/jj/releases/latest --jq '.tag_name'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $tag = "$rawTag".Trim()
+          } else {
+            $tag = "v$($env:JJ_SPEC)"
+          }
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            throw "Failed to resolve jj release tag for '$($env:JJ_SPEC)'"
+          }
+
+          $asset = "jj-$tag-$triple.zip"
+          $dlDir = Join-Path $env:RUNNER_TEMP 'jj-dl'
+          $binDir = Join-Path $env:RUNNER_TEMP 'jjbin'
+          New-Item -ItemType Directory -Force -Path $dlDir, $binDir | Out-Null
+
+          gh release download $tag -R jj-vcs/jj -p $asset -D $dlDir --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Expand-Archive -Force -Path (Join-Path $dlDir $asset) -DestinationPath $binDir
+
+          $jjExe = Join-Path $binDir 'jj.exe'
+          if (-not (Test-Path $jjExe)) {
+            $found = Get-ChildItem -Path $binDir -Filter 'jj.exe' -Recurse | Select-Object -First 1
+            if (-not $found) {
+              throw "jj.exe not found after extracting $asset"
+            }
+            Copy-Item -Force -Path $found.FullName -Destination $jjExe
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $binDir -Encoding utf8NoBOM
+
+      - name: Verify toolchain and configure fallback git identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          go version
+          jj --version
+          git --version
+          git config --global user.name >/dev/null 2>&1 || git config --global user.name "jj-cliente CI"
+          git config --global user.email >/dev/null 2>&1 || git config --global user.email "ci@example.com"
+
+      - name: Run unit and e2e tests (CGO_ENABLED=0)
+        env:
+          CI: "true"
+          CGO_ENABLED: "0"
+        run: go test -count=1 ./...
+
+      - name: Run race detector tests (Unix)
+        if: runner.os != 'Windows'
+        env:
+          CI: "true"
+        run: go test -race -count=1 ./...
+
+      - name: Build release binaries and enforce size budget (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          dist_dir="${RUNNER_TEMP}/dist"
+          mkdir -p "$dist_dir"
+          go build -trimpath -tags mygo_noinspector -ldflags "-s -w" -o "${dist_dir}/jj-cliente" ./cmd/jj-cliente
+          go build -trimpath -ldflags "-s -w" -o "${dist_dir}/jj-cliente-askpass" ./cmd/jj-cliente-askpass
+          size="$(wc -c < "${dist_dir}/jj-cliente" | tr -d '[:space:]')"
+          echo "jj-cliente size: ${size} bytes"
+          if [ "$size" -ge 20971520 ]; then
+            echo "::error::jj-cliente size ${size} bytes exceeds 20971520 byte budget"
+            exit 1
+          fi
+          "${dist_dir}/jj-cliente" --version
+
+      - name: Build release binaries and enforce size budget (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $distDir = Join-Path $env:RUNNER_TEMP 'dist'
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+          $clienteBin = Join-Path $distDir 'jj-cliente.exe'
+          $askpassBin = Join-Path $distDir 'jj-cliente-askpass.exe'
+
+          go build -trimpath -tags mygo_noinspector -ldflags "-s -w" -o $clienteBin ./cmd/jj-cliente
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -trimpath -ldflags "-s -w" -o $askpassBin ./cmd/jj-cliente-askpass
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $size = (Get-Item $clienteBin).Length
+          Write-Host "jj-cliente.exe size: $size bytes"
+          if ($size -ge 20971520) {
+            throw "jj-cliente.exe size $size bytes exceeds 20971520 byte budget"
+          }
+          & $clienteBin --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  vet:
+    name: Vet (3 GOOS + mygo vet)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go 1.27.3
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.3'
+
+      - name: Run go vet across Linux, Windows, and macOS
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go vet ./...
+          GOOS=windows CGO_ENABLED=0 go vet ./...
+          GOOS=darwin CGO_ENABLED=0 go vet ./...
+
+      - name: Run mygo vet
+        run: go tool mygo vet .
+
+  xvfb-smoke:
+    name: Linux Xvfb GUI Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go 1.27.3
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.3'
+
+      - name: Install GTK4, Mesa, fonts, and Xvfb runtime packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb \
+            libgtk-4-1 \
+            libgl1-mesa-dri \
+            mesa-vulkan-drivers \
+            fonts-dejavu-core
+
+      - name: Build release binary and verify size budget
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          smoke_dir="${RUNNER_TEMP}/smoke"
+          mkdir -p "$smoke_dir"
+          go build -trimpath -tags mygo_noinspector -ldflags "-s -w" -o "${smoke_dir}/jj-cliente" ./cmd/jj-cliente
+          size="$(wc -c < "${smoke_dir}/jj-cliente" | tr -d '[:space:]')"
+          echo "jj-cliente size: ${size} bytes"
+          if [ "$size" -ge 20971520 ]; then
+            echo "::error::jj-cliente size ${size} bytes exceeds 20971520 byte budget"
+            exit 1
+          fi
+          ver_out="$("${smoke_dir}/jj-cliente" --version)"
+          echo "$ver_out"
+          grep -E -q '^jj-cliente v[0-9]+\.[0-9]+\.[0-9]+ \(' <<< "$ver_out"
+
+      - name: Smoke launch under xvfb-run
+        run: |
+          set -euo pipefail
+          smoke_dir="${RUNNER_TEMP}/smoke"
+          log_file="${smoke_dir}/xvfb.log"
+          set +e
+          xvfb-run -a timeout 8 "${smoke_dir}/jj-cliente" >"$log_file" 2>&1
+          rc=$?
+          set -e
+          echo "xvfb-run exit code: ${rc}"
+          if [ "$rc" -ne 124 ] && [ "$rc" -ne 0 ]; then
+            echo "::error::xvfb-smoke exited unexpectedly with status ${rc}"
+            cat "$log_file"
+            exit 1
+          fi
+          if grep -E -q 'panic:|fatal error:|Gtk-CRITICAL' "$log_file"; then
+            echo "::error::fatal runtime or GTK error detected in xvfb-smoke output"
+            cat "$log_file"
+            exit 1
+          fi
+          cat "$log_file"
+
+  nightly-jj-main:
+    name: Nightly jj main Compatibility
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    continue-on-error: ${{ github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go 1.27.3
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.3'
+
+      - name: Clone upstream jj main
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/jj-src"
+          git clone --depth 1 --branch main https://github.com/jj-vcs/jj.git "${RUNNER_TEMP}/jj-src"
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Cache Rust build artifacts for upstream jj
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ runner.temp }}/jj-src
+          cache-targets: true
+
+      - name: Install jj from upstream main
+        run: |
+          set -euo pipefail
+          cargo install --path "${RUNNER_TEMP}/jj-src/cli" --locked --force
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          echo "$cargo_bin" >> "$GITHUB_PATH"
+
+      - name: Verify upstream jj and git
+        run: |
+          set -euo pipefail
+          jj --version
+          git --version
+          git config --global user.name >/dev/null 2>&1 || git config --global user.name "jj-cliente CI"
+          git config --global user.email >/dev/null 2>&1 || git config --global user.email "ci@example.com"
+
+      - name: Run tests against jj main
+        env:
+          CI: "true"
+          CGO_ENABLED: "0"
+        run: go test -count=1 ./...
