@@ -162,19 +162,21 @@ func probeLoginShellPATH(shell string, baseEnv []string, timeout time.Duration) 
 	if waitErr != nil || ctx.Err() != nil {
 		return ""
 	}
-	out := stdout.buf.String()
-	if stdout.truncated && (!strings.Contains(out, pathStartMarker) || !strings.Contains(out, pathEndMarker)) {
-		return ""
-	}
-	return extractShellPATH(out)
+	return extractShellPATH(stdout.buf.String(), stdout.truncated)
 }
 
-func extractShellPATH(out string) string {
+func extractShellPATH(out string, truncated bool) string {
 	if start := strings.LastIndex(out, pathStartMarker); start >= 0 {
 		rest := out[start+len(pathStartMarker):]
 		if end := strings.Index(rest, pathEndMarker); end >= 0 {
 			return strings.Trim(rest[:end], "\r\n")
 		}
+		// Start marker present without matching end marker (truncated or malformed):
+		// never fall back to raw or last-line parsing.
+		return ""
+	}
+	if truncated {
+		return ""
 	}
 	trimmed := strings.TrimSpace(out)
 	if trimmed == "" {

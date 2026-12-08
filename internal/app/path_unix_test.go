@@ -118,6 +118,109 @@ fi
 			t.Fatalf("resolved PATH %q missing expected dirs", got)
 		}
 	})
+
+	t.Run("unmatched_start_marker_discarded", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		mockShell := filepath.Join(root, "unmatched.sh")
+		script := "#!/bin/sh\nprintf 'banner\\n__JJC_PATH_START__/corrupt/unmatched\\n'\n"
+		if err := os.WriteFile(mockShell, []byte(script), 0o755); err != nil {
+			t.Fatalf("write unmatched shell: %v", err)
+		}
+
+		got := app.ResolveUserPATH([]string{
+			"PATH=/usr/bin:/bin",
+			"HOME=" + home,
+			"SHELL=" + mockShell,
+		})
+		assertNoEmptyOrDuplicateEntries(t, got)
+		if strings.Contains(got, "__JJC_PATH_START__") || strings.Contains(got, "/corrupt/unmatched") {
+			t.Fatalf("unmatched marker output leaked into PATH: %q", got)
+		}
+	})
+
+	t.Run("truncated_output_with_unmatched_marker_discarded", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		mockShell := filepath.Join(root, "truncated.sh")
+		// Emit >1 MiB with an unmatched start marker whose end marker sits past the 1 MiB cap.
+		script := `#!/bin/sh
+s="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+i=0
+while [ "$i" -lt 15 ]; do
+  s="$s$s"
+  i=$((i + 1))
+done
+printf '__JJC_PATH_START__/corrupt/truncated:%s__JJC_PATH_END__\n' "$s"
+`
+		if err := os.WriteFile(mockShell, []byte(script), 0o755); err != nil {
+			t.Fatalf("write truncated shell: %v", err)
+		}
+
+		got := app.ResolveUserPATH([]string{
+			"PATH=/usr/bin:/bin",
+			"HOME=" + home,
+			"SHELL=" + mockShell,
+		})
+		assertNoEmptyOrDuplicateEntries(t, got)
+		if strings.Contains(got, "__JJC_PATH_START__") || strings.Contains(got, "/corrupt/truncated") {
+			t.Fatalf("truncated shell output leaked into PATH: %q", got)
+		}
+	})
+}
+
+func TestExtractShellPATH_TruncatedAndUnmatchedMarkers(t *testing.T) {
+	cases := []struct {
+		name      string
+		out       string
+		truncated bool
+		want      string
+	}{
+		{
+			name:      "unmatched_start_marker_untruncated",
+			out:       "banner\n__JJC_PATH_START__/corrupt/path\n",
+			truncated: false,
+			want:      "",
+		},
+		{
+			name:      "unmatched_start_marker_truncated_with_last_line",
+			out:       "__JJC_PATH_START__/corrupt/path\n/should/not/fallback\n",
+			truncated: true,
+			want:      "",
+		},
+		{
+			name:      "complete_marker_then_unmatched_start_marker",
+			out:       "__JJC_PATH_START__/good__JJC_PATH_END__\n__JJC_PATH_START__/partial",
+			truncated: false,
+			want:      "",
+		},
+		{
+			name:      "truncated_without_markers_never_falls_back_to_last_line",
+			out:       "noise\n/should/not/fallback\n",
+			truncated: true,
+			want:      "",
+		},
+		{
+			name:      "complete_marker_before_trailing_truncation",
+			out:       "banner\n__JJC_PATH_START__/ok/bin:/usr/bin__JJC_PATH_END__\ntrailing",
+			truncated: true,
+			want:      "/ok/bin:/usr/bin",
+		},
+		{
+			name:      "simple_untruncated_output_without_markers",
+			out:       "/mock/bin:/usr/bin\n",
+			truncated: false,
+			want:      "/mock/bin:/usr/bin",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := app.ExtractShellPATHForTest(tc.out, tc.truncated); got != tc.want {
+				t.Fatalf("ExtractShellPATHForTest(%q, %v) = %q, want %q", tc.out, tc.truncated, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestResolveUserPATH_UnixBrokenShellFallbacks(t *testing.T) {
@@ -125,6 +228,11 @@ func TestResolveUserPATH_UnixBrokenShellFallbacks(t *testing.T) {
 	home := filepath.Join(root, "home")
 	cargoBin := filepath.Join(home, ".cargo", "bin")
 	wantJJ := writeFakeExecutable(t, cargoBin, "jj")
+
+	restore := app.SetStandardPATHDirsForTest(func([]string) []string {
+		return isolatedStandardDirsForTest(t, home)
+	})
+	t.Cleanup(restore)
 
 	nonExecShell := filepath.Join(root, "nonexec.sh")
 	if err := os.WriteFile(nonExecShell, []byte("#!/bin/sh\necho /bad\n"), 0o644); err != nil {
@@ -182,6 +290,11 @@ func TestResolveUserPATH_UnixHangingShellTimeoutAndProcessCleanup(t *testing.T) 
 	home := filepath.Join(root, "home")
 	localBin := filepath.Join(home, ".local", "bin")
 	wantJJ := writeFakeExecutable(t, localBin, "jj")
+
+	restore := app.SetStandardPATHDirsForTest(func([]string) []string {
+		return isolatedStandardDirsForTest(t, home)
+	})
+	t.Cleanup(restore)
 
 	pidFile := filepath.Join(root, "grandchild.pid")
 	hangingShell := filepath.Join(root, "hang.sh")

@@ -69,15 +69,56 @@ func assertNoEmptyOrDuplicateEntries(t *testing.T, pathList string) {
 	}
 }
 
+func isolatedStandardDirsForTest(t *testing.T, home string) []string {
+	t.Helper()
+	fakeRoot := t.TempDir()
+	if runtime.GOOS == "windows" {
+		return []string{
+			filepath.Join(fakeRoot, "cargo-home", "bin"),
+			filepath.Join(home, ".cargo", "bin"),
+			filepath.Join(fakeRoot, "scoop", "shims"),
+			filepath.Join(home, "scoop", "shims"),
+			filepath.Join(home, "AppData", "Local", "Microsoft", "WinGet", "Links"),
+			filepath.Join(fakeRoot, "ProgramFiles", "WinGet", "Links"),
+			filepath.Join(fakeRoot, "ProgramFiles", "Jujutsu"),
+			filepath.Join(fakeRoot, "ProgramFiles", "jj"),
+			filepath.Join(fakeRoot, "ProgramFiles", "Git", "cmd"),
+			filepath.Join(fakeRoot, "ProgramData", "chocolatey", "bin"),
+		}
+	}
+	return []string{
+		filepath.Join(fakeRoot, "opt-homebrew-bin"),
+		filepath.Join(fakeRoot, "usr-local-bin"),
+		filepath.Join(fakeRoot, "linuxbrew-bin"),
+		filepath.Join(home, ".cargo", "bin"),
+		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, ".nix-profile", "bin"),
+		filepath.Join(fakeRoot, "nix-default-bin"),
+		filepath.Join(fakeRoot, "usr-bin"),
+		filepath.Join(fakeRoot, "bin"),
+	}
+}
+
 func TestResolveUserPATH_MinimalAndEmptyEnv(t *testing.T) {
 	home := t.TempDir()
-	localBin := filepath.Join(home, ".local", "bin")
-	wantJJ := writeFakeExecutable(t, localBin, "jj")
+	cargoBin := filepath.Join(home, ".cargo", "bin")
+	wantJJ := writeFakeExecutable(t, cargoBin, "jj")
 
-	t.Run("empty_env", func(t *testing.T) {
+	t.Run("real_standard_dirs_for_empty_and_nil_env", func(t *testing.T) {
+		gotNil := app.ResolveUserPATH(nil)
+		if gotNil == "" {
+			t.Fatal("ResolveUserPATH(nil) returned empty string")
+		}
+		assertNoEmptyOrDuplicateEntries(t, gotNil)
+
 		var baseEnv []string
 		if runtime.GOOS == "windows" {
-			baseEnv = []string{"USERPROFILE=" + home}
+			baseEnv = []string{
+				"USERPROFILE=" + home,
+				"LOCALAPPDATA=" + filepath.Join(home, "AppData", "Local"),
+				"ProgramFiles=" + filepath.Join(home, "Program Files"),
+				"ProgramData=" + filepath.Join(home, "ProgramData"),
+			}
 		} else {
 			baseEnv = []string{"HOME=" + home}
 		}
@@ -86,22 +127,9 @@ func TestResolveUserPATH_MinimalAndEmptyEnv(t *testing.T) {
 			t.Fatal("ResolveUserPATH returned empty string")
 		}
 		assertNoEmptyOrDuplicateEntries(t, got)
-
-		bin, err := app.FindJJBinary(got)
-		if err != nil {
-			t.Fatalf("FindJJBinary(%q) failed: %v", got, err)
+		if !containsCleanPath(got, cargoBin) {
+			t.Fatalf("resolved PATH %q missing cargo bin %q", got, cargoBin)
 		}
-		if filepath.Clean(bin) != filepath.Clean(wantJJ) {
-			t.Fatalf("FindJJBinary = %q, want %q", bin, wantJJ)
-		}
-	})
-
-	t.Run("nil_env", func(t *testing.T) {
-		got := app.ResolveUserPATH(nil)
-		if got == "" {
-			t.Fatal("ResolveUserPATH(nil) returned empty string")
-		}
-		assertNoEmptyOrDuplicateEntries(t, got)
 	})
 
 	t.Run("minimal_launchd_with_empty_segments_and_duplicates", func(t *testing.T) {
@@ -112,6 +140,8 @@ func TestResolveUserPATH_MinimalAndEmptyEnv(t *testing.T) {
 				"Path=" + sysDir + ";" + sysDir + string(os.PathListSeparator) + ";" + sysDir + "\\.",
 				"USERPROFILE=" + home,
 				"LOCALAPPDATA=" + filepath.Join(home, "AppData", "Local"),
+				"ProgramFiles=" + filepath.Join(home, "Program Files"),
+				"ProgramData=" + filepath.Join(home, "ProgramData"),
 			}
 		} else {
 			baseEnv = []string{
@@ -123,11 +153,21 @@ func TestResolveUserPATH_MinimalAndEmptyEnv(t *testing.T) {
 		got := app.ResolveUserPATH(baseEnv)
 		assertNoEmptyOrDuplicateEntries(t, got)
 
-		if runtime.GOOS != "windows" {
+		if runtime.GOOS == "windows" {
+			for _, stdDir := range []string{
+				cargoBin,
+				filepath.Join(home, "scoop", "shims"),
+				filepath.Join(home, "AppData", "Local", "Microsoft", "WinGet", "Links"),
+			} {
+				if !containsCleanPath(got, stdDir) {
+					t.Fatalf("resolved PATH %q missing Windows standard dir %q", got, stdDir)
+				}
+			}
+		} else {
 			for _, stdDir := range []string{
 				"/opt/homebrew/bin",
 				"/usr/local/bin",
-				filepath.Join(home, ".cargo", "bin"),
+				cargoBin,
 				filepath.Join(home, ".local", "bin"),
 				filepath.Join(home, ".nix-profile", "bin"),
 				"/nix/var/nix/profiles/default/bin",
@@ -139,13 +179,57 @@ func TestResolveUserPATH_MinimalAndEmptyEnv(t *testing.T) {
 				}
 			}
 		}
+	})
 
-		bin, err := app.FindJJBinary(got)
-		if err != nil {
-			t.Fatalf("FindJJBinary(%q) failed: %v", got, err)
+	t.Run("recovers_jj_from_cargo_fallback_isolated_from_host", func(t *testing.T) {
+		restore := app.SetStandardPATHDirsForTest(func(env []string) []string {
+			return isolatedStandardDirsForTest(t, home)
+		})
+		t.Cleanup(restore)
+
+		cases := []struct {
+			name    string
+			baseEnv []string
+		}{
+			{
+				name: "empty_env",
+				baseEnv: func() []string {
+					if runtime.GOOS == "windows" {
+						return []string{"USERPROFILE=" + home}
+					}
+					return []string{"HOME=" + home}
+				}(),
+			},
+			{
+				name: "minimal_launchd_env",
+				baseEnv: func() []string {
+					if runtime.GOOS == "windows" {
+						sysDir := filepath.Join(t.TempDir(), "System32")
+						return []string{
+							"Path=" + sysDir + ";" + sysDir + string(os.PathListSeparator) + ";" + sysDir + "\\.",
+							"USERPROFILE=" + home,
+						}
+					}
+					return []string{
+						"PATH=:/usr/bin:/bin::/usr/bin/:/bin/.:",
+						"HOME=" + home,
+					}
+				}(),
+			},
 		}
-		if filepath.Clean(bin) != filepath.Clean(wantJJ) {
-			t.Fatalf("FindJJBinary = %q, want %q", bin, wantJJ)
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := app.ResolveUserPATH(tc.baseEnv)
+				assertNoEmptyOrDuplicateEntries(t, got)
+				bin, err := app.FindJJBinary(got)
+				if err != nil {
+					t.Fatalf("FindJJBinary(%q) failed: %v", got, err)
+				}
+				if filepath.Clean(bin) != filepath.Clean(wantJJ) {
+					t.Fatalf("FindJJBinary = %q, want %q", bin, wantJJ)
+				}
+			})
 		}
 	})
 }

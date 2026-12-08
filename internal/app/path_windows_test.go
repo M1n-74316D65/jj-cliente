@@ -27,6 +27,7 @@ func TestResolveUserPATH_WindowsStandardDirs(t *testing.T) {
 		"USERPROFILE=" + userProfile,
 		"LOCALAPPDATA=" + localAppData,
 		"ProgramFiles=" + programFiles,
+		"ProgramData=" + filepath.Join(root, "ProgramData"),
 	})
 	assertNoEmptyOrDuplicateEntries(t, got)
 

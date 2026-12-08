@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+var standardPATHDirsFunc = standardPATHDirs
+
 // ResolveUserPATH builds a deduplicated PATH string combining baseEnv's PATH,
 // a bounded-timeout Unix login-shell PATH probe (on Unix), and standard OS tool
 // installation directories (Homebrew, Linuxbrew, Cargo, ~/.local/bin, Nix, and
@@ -16,7 +18,7 @@ func ResolveUserPATH(baseEnv []string) string {
 	envPATH, _ := lookupEnv(baseEnv, "PATH")
 	envEntries := splitNonEmptyPATH(envPATH)
 	discovered := discoverUserPATH(baseEnv)
-	standards := standardPATHDirs(baseEnv)
+	standards := standardPATHDirsFunc(baseEnv)
 
 	if shouldPrependDiscovered(envEntries) {
 		return mergeUniquePaths(discovered, standards, envEntries)
