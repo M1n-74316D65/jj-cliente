@@ -68,7 +68,12 @@ func listenBridge(shortDir string) (ln net.Listener, sockAddr, cleanupDir string
 			lastErr = listenErr
 			continue
 		}
-		_ = os.Chmod(sockPath, 0o600)
+		if chmodErr := os.Chmod(sockPath, 0o600); chmodErr != nil {
+			_ = l.Close()
+			_ = os.RemoveAll(dir)
+			lastErr = chmodErr
+			continue
+		}
 		return l, sockPath, dir, nil
 	}
 

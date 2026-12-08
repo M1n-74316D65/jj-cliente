@@ -467,3 +467,172 @@ func nonEmptyLines(b []byte) [][]byte {
 	}
 	return out
 }
+
+func TestTemplates_DeletedLocalTrackedBookmarkAheadCountNil(t *testing.T) {
+	jjBin, err := exec.LookPath("jj")
+	if err != nil {
+		if os.Getenv("CI") == "true" {
+			t.Fatalf("jj binary required on PATH in CI: %v", err)
+		}
+		t.Skipf("jj binary not found on PATH: %v", err)
+	}
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		if os.Getenv("CI") == "true" {
+			t.Fatalf("git binary required on PATH in CI: %v", err)
+		}
+		t.Skipf("git binary not found on PATH: %v", err)
+	}
+
+	ver, err := jj.CheckBinaryVersion(t.Context(), jjBin)
+	if err != nil {
+		t.Fatalf("CheckBinaryVersion failed: %v", err)
+	}
+
+	tmp := canonicalTestPath(t, t.TempDir())
+	homeDir := filepath.Join(tmp, "home")
+	xdgDir := filepath.Join(tmp, "xdg")
+	cfgFile := filepath.Join(tmp, "jj-config.toml")
+	repoDir := filepath.Join(tmp, "repo")
+	remoteDir := filepath.Join(tmp, "remote.git")
+	mustMkdirAll(t, homeDir)
+	mustMkdirAll(t, xdgDir)
+	mustMkdirAll(t, repoDir)
+	mustWriteFile(t, cfgFile, "user.name = \"Alice\"\nuser.email = \"alice@example.com\"\n")
+
+	t.Setenv("HOME", homeDir)
+	t.Setenv("XDG_CONFIG_HOME", xdgDir)
+	t.Setenv("JJ_CONFIG", cfgFile)
+
+	if out, err := exec.CommandContext(t.Context(), gitBin, "init", "--bare", remoteDir).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare failed: %v\n%s", err, out)
+	}
+	if out, err := exec.CommandContext(t.Context(), jjBin, "git", "init", repoDir).CombinedOutput(); err != nil {
+		t.Fatalf("jj git init failed: %v\n%s", err, out)
+	}
+
+	r := &jj.ExecRunner{
+		Bin:    jjBin,
+		Repo:   repoDir,
+		GitBin: gitBin,
+	}
+	mustWrite := func(args ...string) {
+		t.Helper()
+		if _, err := r.Write(t.Context(), args...); err != nil {
+			t.Fatalf("jj %v failed: %v", args, err)
+		}
+	}
+	mustRead := func(args ...string) jj.Result {
+		t.Helper()
+		res, err := r.Read(t.Context(), args...)
+		if err != nil {
+			t.Fatalf("jj read %v failed: %v", args, err)
+		}
+		return res
+	}
+
+	mustWrite("git", "remote", "add", "origin", remoteDir)
+
+	// Build a multi-commit chain on top of root() so none()..target would have
+	// a non-zero history depth if tracking_ahead_count() runs with a missing local target.
+	var targetCommit string
+	for i := 1; i <= 4; i++ {
+		mustWrite("commit", "-m", "commit-"+string(rune('0'+i)))
+		mustWriteFile(t, filepath.Join(repoDir, "f.txt"), string(rune('0'+i))+"\n")
+		mustWrite("status")
+	}
+	targetCommit = strings.TrimSpace(string(mustRead("log", "--no-graph", "-r", "@-", "-T", "commit_id").Stdout))
+
+	mustWrite("bookmark", "create", "foo", "-r", targetCommit)
+	mustWrite("git", "push", "--bookmark", "foo")
+
+	// Delete the local bookmark without pushing: foo@origin stays tracked,
+	// present() == true, tracking_present() == false.
+	mustWrite("bookmark", "delete", "foo")
+
+	// Check BookmarkTemplate output.
+	bmRes := mustRead("bookmark", "list", "--all-remotes", "-T", jj.BookmarkTemplate(ver))
+	bookmarks, err := jj.ParseBookmarks(bmRes.Stdout)
+	if err != nil {
+		t.Fatalf("ParseBookmarks failed: %v\nstdout:\n%s", err, bmRes.Stdout)
+	}
+	var sawDeletedLocalFoo, sawTrackedOriginFoo bool
+	for _, bm := range bookmarks {
+		if bm.Name == "foo" && bm.Remote == "" {
+			sawDeletedLocalFoo = true
+			if bm.Present {
+				t.Fatalf("expected deleted local foo Present=false, got %+v", bm)
+			}
+			if bm.AheadCount != nil {
+				t.Fatalf("expected deleted local foo AheadCount=nil, got %d", *bm.AheadCount)
+			}
+		}
+		if bm.Name == "foo" && bm.Remote == "origin" {
+			sawTrackedOriginFoo = true
+			if !bm.Tracked || !bm.Present || bm.Synced {
+				t.Fatalf("unexpected foo@origin state: %+v", bm)
+			}
+			if bm.AheadCount != nil {
+				t.Fatalf("BookmarkTemplate foo@origin AheadCount = %d, want nil when local bookmark is deleted", *bm.AheadCount)
+			}
+		}
+	}
+	if !sawDeletedLocalFoo || !sawTrackedOriginFoo {
+		t.Fatalf("missing expected foo refs: local=%v origin=%v\nbookmarks=%+v", sawDeletedLocalFoo, sawTrackedOriginFoo, bookmarks)
+	}
+
+	// Check ListTemplate output (both graphed and --no-graph).
+	listT := jj.ListTemplate(ver)
+	for _, args := range [][]string{
+		{"log", "-r", targetCommit, "-T", listT},
+		{"log", "--no-graph", "-r", targetCommit, "-T", listT},
+	} {
+		logRes := mustRead(args...)
+		rows, err := jj.ParseLog(logRes.Stdout)
+		if err != nil {
+			t.Fatalf("ParseLog(%v) failed: %v\nstdout:\n%s", args, err, logRes.Stdout)
+		}
+		var foundRemote bool
+		for _, row := range rows {
+			if row.CommitID != targetCommit {
+				continue
+			}
+			for _, rb := range row.RemoteBookmarks {
+				if rb.Name == "foo" && rb.Remote == "origin" {
+					foundRemote = true
+					if !rb.Tracked || !rb.Present || rb.Synced {
+						t.Fatalf("ListTemplate(%v) unexpected foo@origin state: %+v", args, rb)
+					}
+					if rb.AheadCount != nil {
+						t.Fatalf("ListTemplate(%v) foo@origin AheadCount = %d, want nil when local bookmark is deleted", args, *rb.AheadCount)
+					}
+				}
+			}
+		}
+		if !foundRemote {
+			t.Fatalf("ListTemplate(%v) missing foo@origin on commit %s\nstdout:\n%s", args, targetCommit, logRes.Stdout)
+		}
+	}
+
+	// Check DetailsTemplate output as well since it also embeds commitRefJSONExpr.
+	detailsRes := mustRead("log", "--no-graph", "-r", targetCommit, "-T", jj.DetailsTemplate(ver))
+	var detailsNode jj.CommitNode
+	if err := json.Unmarshal(bytes.TrimSpace(detailsRes.Stdout), &detailsNode); err != nil {
+		t.Fatalf("DetailsTemplate invalid JSON: %v\n%s", err, detailsRes.Stdout)
+	}
+	var foundDetailsRemote bool
+	for _, rb := range detailsNode.RemoteBookmarks {
+		if rb.Name == "foo" && rb.Remote == "origin" {
+			foundDetailsRemote = true
+			if !rb.Tracked || !rb.Present || rb.Synced {
+				t.Fatalf("DetailsTemplate unexpected foo@origin state: %+v", rb)
+			}
+			if rb.AheadCount != nil {
+				t.Fatalf("DetailsTemplate foo@origin AheadCount = %d, want nil when local bookmark is deleted", *rb.AheadCount)
+			}
+		}
+	}
+	if !foundDetailsRemote {
+		t.Fatalf("DetailsTemplate missing foo@origin on commit %s\nstdout:\n%s", targetCommit, detailsRes.Stdout)
+	}
+}

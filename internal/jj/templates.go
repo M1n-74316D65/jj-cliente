@@ -104,6 +104,6 @@ func commitRefJSONExpr(refVar string) string {
 		`",\"present\":" ++ json(` + refVar + `.present()) ++ ` +
 		`",\"tracked\":" ++ json(` + refVar + `.tracked()) ++ ` +
 		`",\"synced\":" ++ json(` + refVar + `.synced()) ++ ` +
-		`",\"ahead_count\":" ++ if(` + refVar + `.remote() && ` + refVar + `.tracked(), json(` + refVar + `.tracking_ahead_count().exact()), "null") ++ ` +
+		`",\"ahead_count\":" ++ if(` + refVar + `.remote() && ` + refVar + `.tracked() && ` + refVar + `.present() && ` + refVar + `.tracking_present(), json(` + refVar + `.tracking_ahead_count().exact()), "null") ++ ` +
 		`"}"`
 }

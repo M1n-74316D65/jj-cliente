@@ -151,6 +151,7 @@ func (s *Server) acceptLoop() {
 		if err != nil {
 			return
 		}
+		s.trackConn(conn, true)
 		s.wg.Add(1)
 		go s.handleConn(conn)
 	}
@@ -180,7 +181,6 @@ func (s *Server) closeActiveConns() {
 
 func (s *Server) handleConn(conn net.Conn) {
 	defer s.wg.Done()
-	s.trackConn(conn, true)
 	defer func() {
 		s.trackConn(conn, false)
 		_ = conn.Close()
@@ -206,6 +206,11 @@ func (s *Server) handleConn(conn net.Conn) {
 	}
 	// Do not pass the secret token into application handlers.
 	req.Token = ""
+
+	if strings.TrimSpace(req.RequestID) == "" || strings.TrimSpace(req.Kind) == "" {
+		writeJSONResponse(conn, Response{OK: false, Error: "invalid request: missing requestId or kind"})
+		return
+	}
 
 	if err := s.ctx.Err(); err != nil {
 		writeJSONResponse(conn, Response{OK: false, Error: err.Error()})

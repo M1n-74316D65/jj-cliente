@@ -20,12 +20,19 @@ type procController struct {
 	doneCh chan struct{}
 }
 
-func prepareCmd(cmd *exec.Cmd) {
+func hideWindowCmd(cmd *exec.Cmd) {
+	if cmd == nil {
+		return
+	}
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.HideWindow = true
 	cmd.SysProcAttr.CreationFlags |= windows.CREATE_UNICODE_ENVIRONMENT
+}
+
+func prepareCmd(cmd *exec.Cmd) {
+	hideWindowCmd(cmd)
 }
 
 func attachProcess(cmd *exec.Cmd) *procController {

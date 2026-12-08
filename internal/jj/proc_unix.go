@@ -18,6 +18,8 @@ type procController struct {
 	doneCh chan struct{}
 }
 
+func hideWindowCmd(cmd *exec.Cmd) {}
+
 func prepareCmd(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}

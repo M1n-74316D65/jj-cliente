@@ -130,6 +130,13 @@ func TestBridge_SocketAuthShortPathAndCancelDeadlock(t *testing.T) {
 			if perm := info.Mode().Perm(); perm != 0o700 {
 				t.Fatalf("socket dir perm = %04o, want 0700", perm)
 			}
+			sockInfo, err := os.Stat(srv.Path)
+			if err != nil {
+				t.Fatalf("stat socket %q: %v", srv.Path, err)
+			}
+			if perm := sockInfo.Mode().Perm(); perm != 0o600 {
+				t.Fatalf("socket perm = %04o, want 0600", perm)
+			}
 		}
 
 		sockPath := srv.Path
@@ -206,6 +213,68 @@ func TestBridge_SocketAuthShortPathAndCancelDeadlock(t *testing.T) {
 		mu.Unlock()
 		if gotHandled != 0 {
 			t.Fatalf("handler must not be invoked for unauthenticated requests, got %d calls", gotHandled)
+		}
+	})
+
+	t.Run("rejects_empty_request_id_or_kind", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var mu sync.Mutex
+		var handled int
+		srv, err := bridge.Listen(ctx, t.TempDir(), func(context.Context, bridge.Request) bridge.Response {
+			mu.Lock()
+			handled++
+			mu.Unlock()
+			return bridge.Response{OK: true}
+		})
+		if err != nil {
+			t.Fatalf("Listen: %v", err)
+		}
+		defer srv.Close()
+
+		for _, tc := range []struct {
+			name  string
+			reqID string
+			kind  string
+		}{
+			{name: "empty_request_id", reqID: "", kind: "editor"},
+			{name: "whitespace_request_id", reqID: "   ", kind: "editor"},
+			{name: "empty_kind", reqID: "req-1", kind: ""},
+			{name: "whitespace_kind", reqID: "req-2", kind: " \t "},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				conn := dialBridgeTestConn(t, srv.Path)
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+
+				if err := json.NewEncoder(conn).Encode(bridge.Request{
+					Token:     srv.Token,
+					RequestID: tc.reqID,
+					Kind:      tc.kind,
+					Args:      []string{"msg.txt"},
+				}); err != nil {
+					t.Fatalf("encode request: %v", err)
+				}
+
+				var resp bridge.Response
+				if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+					t.Fatalf("decode response: %v", err)
+				}
+				if resp.OK {
+					t.Fatalf("expected OK=false for %s, got %+v", tc.name, resp)
+				}
+				if resp.Error == "" {
+					t.Fatalf("expected non-empty error for %s", tc.name)
+				}
+			})
+		}
+
+		mu.Lock()
+		gotHandled := handled
+		mu.Unlock()
+		if gotHandled != 0 {
+			t.Fatalf("handler must not be invoked for invalid requests, got %d calls", gotHandled)
 		}
 	})
 

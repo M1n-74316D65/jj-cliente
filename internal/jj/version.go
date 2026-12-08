@@ -111,6 +111,7 @@ func CheckBinaryVersion(ctx context.Context, bin string) (Version, error) {
 	}
 
 	cmd := exec.CommandContext(ctx, bin, "--version")
+	hideWindowCmd(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
