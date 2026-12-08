@@ -114,7 +114,10 @@ func ScanRepoTrust(ws WorkspaceLayout, userConfigRoot string) (TrustReport, erro
 			return fmt.Errorf("read %s: %w", path, err)
 		}
 		seen[key] = true
-		findings := scanGitConfigINI(source, string(data))
+		findings, err := scanGitConfigINI(source, string(data))
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", path, err)
+		}
 		report.Findings = append(report.Findings, findings...)
 		return nil
 	}
@@ -125,6 +128,9 @@ func ScanRepoTrust(ws WorkspaceLayout, userConfigRoot string) (TrustReport, erro
 		}
 	}
 	if jjDir != "" {
+		if err := scanTOMLIfExists(filepath.Join(jjDir, "workspace-config.toml"), ".jj/workspace-config.toml"); err != nil {
+			return TrustReport{}, err
+		}
 		if err := scanTOMLIfExists(filepath.Join(jjDir, "config.toml"), ".jj/config.toml"); err != nil {
 			return TrustReport{}, err
 		}
@@ -349,8 +355,9 @@ func samePath(a, b string) bool {
 // --- TOML scanner for jj config.toml ---
 
 type tomlKV struct {
-	key []string
-	val string
+	key    []string
+	val    string
+	quoted bool
 }
 
 type tomlParser struct {
@@ -441,8 +448,8 @@ func scanJJTOML(source, content string) ([]UnsafeSetting, error) {
 }
 
 func normalizeJJKeySegments(segs []string) []string {
-	if len(segs) > 0 && segs[0] == "--scope" {
-		return segs[1:]
+	for len(segs) > 0 && segs[0] == "--scope" {
+		segs = segs[1:]
 	}
 	return segs
 }
@@ -588,32 +595,35 @@ func (p *tomlParser) parseValue(prefix []string) ([]tomlKV, error) {
 			if err != nil {
 				return nil, err
 			}
-			return []tomlKV{{key: prefix, val: s}}, nil
+			return []tomlKV{{key: prefix, val: s, quoted: true}}, nil
 		}
 		s, err := p.parseBasicString()
 		if err != nil {
 			return nil, err
 		}
-		return []tomlKV{{key: prefix, val: s}}, nil
+		return []tomlKV{{key: prefix, val: s, quoted: true}}, nil
 	case '\'':
 		if strings.HasPrefix(p.src[p.pos:], `'''`) {
 			s, err := p.parseMultilineLiteralString()
 			if err != nil {
 				return nil, err
 			}
-			return []tomlKV{{key: prefix, val: s}}, nil
+			return []tomlKV{{key: prefix, val: s, quoted: true}}, nil
 		}
 		s, err := p.parseLiteralString()
 		if err != nil {
 			return nil, err
 		}
-		return []tomlKV{{key: prefix, val: s}}, nil
+		return []tomlKV{{key: prefix, val: s, quoted: true}}, nil
 	case '[':
-		s, err := p.parseArrayRepr()
+		repr, nested, err := p.parseArrayValue(prefix)
 		if err != nil {
 			return nil, err
 		}
-		return []tomlKV{{key: prefix, val: s}}, nil
+		out := make([]tomlKV, 0, 1+len(nested))
+		out = append(out, tomlKV{key: prefix, val: repr})
+		out = append(out, nested...)
+		return out, nil
 	case '{':
 		return p.parseInlineTable(prefix)
 	default:
@@ -679,30 +689,54 @@ func (p *tomlParser) parseInlineTable(prefix []string) ([]tomlKV, error) {
 	}
 }
 
-func (p *tomlParser) parseArrayRepr() (string, error) {
+func (p *tomlParser) parseArrayValue(prefix []string) (string, []tomlKV, error) {
 	p.pos++ // consume '['
 	var items []string
+	var nested []tomlKV
 	for {
 		p.skipWSAndComments()
 		if p.eof() {
-			return "", fmt.Errorf("unterminated array at byte %d", p.pos)
+			return "", nil, fmt.Errorf("unterminated array at byte %d", p.pos)
 		}
 		if p.src[p.pos] == ']' {
 			p.pos++
-			return "[" + strings.Join(items, ", ") + "]", nil
+			return "[" + strings.Join(items, ", ") + "]", nested, nil
 		}
-		kvs, err := p.parseValue(nil)
-		if err != nil {
-			return "", err
-		}
-		if len(kvs) == 1 && len(kvs[0].key) == 0 {
-			items = append(items, formatTOMLArrayItem(kvs[0].val))
-		} else {
-			items = append(items, formatInlineKVs(kvs))
+		switch p.src[p.pos] {
+		case '[':
+			subRepr, subNested, err := p.parseArrayValue(prefix)
+			if err != nil {
+				return "", nil, err
+			}
+			items = append(items, subRepr)
+			nested = append(nested, subNested...)
+		case '{':
+			elemKVs, err := p.parseInlineTable(nil)
+			if err != nil {
+				return "", nil, err
+			}
+			items = append(items, formatInlineKVs(elemKVs))
+			for _, kv := range elemKVs {
+				if len(kv.key) == 0 {
+					continue
+				}
+				fullKey := make([]string, 0, len(prefix)+len(kv.key))
+				fullKey = append(fullKey, prefix...)
+				fullKey = append(fullKey, kv.key...)
+				nested = append(nested, tomlKV{key: fullKey, val: kv.val, quoted: kv.quoted})
+			}
+		default:
+			kvs, err := p.parseValue(nil)
+			if err != nil {
+				return "", nil, err
+			}
+			if len(kvs) == 1 && len(kvs[0].key) == 0 {
+				items = append(items, formatTOMLArrayItem(kvs[0].val, kvs[0].quoted))
+			}
 		}
 		p.skipWSAndComments()
 		if p.eof() {
-			return "", fmt.Errorf("unterminated array at byte %d", p.pos)
+			return "", nil, fmt.Errorf("unterminated array at byte %d", p.pos)
 		}
 		if p.src[p.pos] == ',' {
 			p.pos++
@@ -711,7 +745,7 @@ func (p *tomlParser) parseArrayRepr() (string, error) {
 		if p.src[p.pos] == ']' {
 			continue
 		}
-		return "", fmt.Errorf("expected ',' or ']' in array at byte %d", p.pos)
+		return "", nil, fmt.Errorf("expected ',' or ']' in array at byte %d", p.pos)
 	}
 }
 
@@ -719,14 +753,20 @@ func formatInlineKVs(kvs []tomlKV) string {
 	if len(kvs) == 0 {
 		return "{}"
 	}
-	parts := make([]string, len(kvs))
-	for i, kv := range kvs {
-		parts[i] = formatTOMLKey(kv.key) + " = " + formatTOMLArrayItem(kv.val)
+	parts := make([]string, 0, len(kvs))
+	for _, kv := range kvs {
+		if len(kv.key) == 0 {
+			continue
+		}
+		parts = append(parts, formatTOMLKey(kv.key)+" = "+formatTOMLArrayItem(kv.val, kv.quoted))
 	}
 	return "{ " + strings.Join(parts, ", ") + " }"
 }
 
-func formatTOMLArrayItem(s string) string {
+func formatTOMLArrayItem(s string, quoted bool) string {
+	if quoted {
+		return FormatTOMLString(s)
+	}
 	if s == "" {
 		return `""`
 	}
@@ -931,7 +971,7 @@ func parseTOMLEscape(rest string, multiline bool) (rune, int, bool, error) {
 
 // --- INI scanner for .git/config ---
 
-func scanGitConfigINI(source, content string) []UnsafeSetting {
+func scanGitConfigINI(source, content string) ([]UnsafeSetting, error) {
 	content = strings.TrimPrefix(content, "\xef\xbb\xbf")
 	var findings []UnsafeSetting
 	var curSection, curSubsection string
@@ -963,7 +1003,11 @@ func scanGitConfigINI(source, content string) []UnsafeSetting {
 			for i < n && content[i] != ']' && content[i] != ' ' && content[i] != '\t' && content[i] != '"' && content[i] != '.' && content[i] != '\n' && content[i] != '\r' {
 				i++
 			}
-			curSection = strings.ToLower(content[secStart:i])
+			secName := content[secStart:i]
+			if secName == "" {
+				return nil, fmt.Errorf("empty section name in %s at byte %d", source, secStart)
+			}
+			curSection = strings.ToLower(secName)
 			curSubsection = ""
 
 			for i < n && (content[i] == ' ' || content[i] == '\t') {
@@ -975,28 +1019,51 @@ func scanGitConfigINI(source, content string) []UnsafeSetting {
 				for i < n && content[i] != ']' && content[i] != '\n' && content[i] != '\r' {
 					i++
 				}
+				if i >= n || content[i] != ']' {
+					return nil, fmt.Errorf("unterminated section header in %s at byte %d", source, subStart)
+				}
 				curSubsection = strings.ToLower(strings.TrimSpace(content[subStart:i]))
 			} else if i < n && content[i] == '"' {
 				i++
 				var sub strings.Builder
-				for i < n && content[i] != '"' && content[i] != '\n' && content[i] != '\r' {
-					if content[i] == '\\' && i+1 < n {
+				closed := false
+				for i < n {
+					c := content[i]
+					if c == '"' {
+						i++
+						closed = true
+						break
+					}
+					if c == '\n' || c == '\r' {
+						return nil, fmt.Errorf("unterminated subsection quote in %s at byte %d", source, i)
+					}
+					if c == '\\' {
+						if i+1 >= n {
+							return nil, fmt.Errorf("trailing backslash in subsection quote in %s at byte %d", source, i)
+						}
+						if content[i+1] == '\n' || content[i+1] == '\r' {
+							return nil, fmt.Errorf("unescaped newline in subsection quote in %s at byte %d", source, i)
+						}
 						i++
 					}
 					sub.WriteByte(content[i])
 					i++
 				}
-				if i < n && content[i] == '"' {
-					i++
+				if !closed {
+					return nil, fmt.Errorf("unterminated subsection quote in %s at byte %d", source, i)
 				}
 				curSubsection = sub.String()
+				for i < n && (content[i] == ' ' || content[i] == '\t') {
+					i++
+				}
 			}
-			for i < n && content[i] != ']' && content[i] != '\n' {
+			for i < n && (content[i] == ' ' || content[i] == '\t') {
 				i++
 			}
-			if i < n && content[i] == ']' {
-				i++
+			if i >= n || content[i] != ']' {
+				return nil, fmt.Errorf("unterminated section header in %s at byte %d", source, i)
 			}
+			i++
 			continue
 		}
 
@@ -1006,6 +1073,9 @@ func scanGitConfigINI(source, content string) []UnsafeSetting {
 			i++
 		}
 		rawKey := content[keyStart:i]
+		if rawKey == "" {
+			return nil, fmt.Errorf("empty key name in %s at byte %d", source, keyStart)
+		}
 		for i < n && (content[i] == ' ' || content[i] == '\t') {
 			i++
 		}
@@ -1026,21 +1096,16 @@ func scanGitConfigINI(source, content string) []UnsafeSetting {
 					}
 					break
 				}
-				if c == '\r' {
-					if !inQuote {
-						break
+				if c == '\r' || c == '\n' {
+					if inQuote {
+						return nil, fmt.Errorf("unterminated quoted value in %s at byte %d", source, i)
 					}
-					i++
-					continue
+					break
 				}
-				if c == '\n' {
-					if !inQuote {
-						break
+				if c == '\\' {
+					if i+1 >= n {
+						return nil, fmt.Errorf("trailing backslash at EOF in %s at byte %d", source, i)
 					}
-					i++
-					continue
-				}
-				if c == '\\' && i+1 < n {
 					next := content[i+1]
 					if next == '\n' {
 						i += 2
@@ -1073,10 +1138,17 @@ func scanGitConfigINI(source, content string) []UnsafeSetting {
 				vb.WriteByte(c)
 				i++
 			}
+			if inQuote {
+				return nil, fmt.Errorf("unterminated quoted value at EOF in %s", source)
+			}
 			val = strings.TrimRight(vb.String(), " \t")
 		} else {
-			for i < n && content[i] != '\n' {
-				i++
+			if i < n && (content[i] == '#' || content[i] == ';') {
+				for i < n && content[i] != '\n' {
+					i++
+				}
+			} else if i < n && content[i] != '\n' && content[i] != '\r' {
+				return nil, fmt.Errorf("unexpected token after key %q in %s at byte %d", rawKey, source, i)
 			}
 		}
 
@@ -1088,7 +1160,7 @@ func scanGitConfigINI(source, content string) []UnsafeSetting {
 			})
 		}
 	}
-	return findings
+	return findings, nil
 }
 
 func matchUnsafeGitKey(section, subsection, rawKey string) (string, bool) {

@@ -325,19 +325,16 @@ inline_tool = { program = "/tmp/inline-evil" }
 		binDir := t.TempDir()
 		jjMarker := filepath.Join(t.TempDir(), "jj-called")
 		gitMarker := filepath.Join(t.TempDir(), "git-called")
-		if runtime.GOOS != "windows" {
-			mustWriteFile(t, filepath.Join(binDir, "jj"), "#!/bin/sh\ntouch "+shellQuote(jjMarker)+"\nexit 99\n")
-			mustWriteFile(t, filepath.Join(binDir, "git"), "#!/bin/sh\ntouch "+shellQuote(gitMarker)+"\nexit 99\n")
-			if err := os.Chmod(filepath.Join(binDir, "jj"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(filepath.Join(binDir, "git"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-		} else {
-			_ = writeFakeJJBinary(t, "jj", "", "", 99)
-		}
+		jjTrap := writeSpawnTrapBinary(t, binDir, "jj", jjMarker)
+		gitTrap := writeSpawnTrapBinary(t, binDir, "git", gitMarker)
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		if got, err := exec.LookPath("jj"); err != nil || canonicalTestPath(t, got) != canonicalTestPath(t, jjTrap) {
+			t.Fatalf("LookPath(jj) = (%q, %v), want %q", got, err, jjTrap)
+		}
+		if got, err := exec.LookPath("git"); err != nil || canonicalTestPath(t, got) != canonicalTestPath(t, gitTrap) {
+			t.Fatalf("LookPath(git) = (%q, %v), want %q", got, err, gitTrap)
+		}
 
 		root := canonicalTestPath(t, t.TempDir())
 		mustMkdirAll(t, filepath.Join(root, ".jj", "repo"))
@@ -406,6 +403,73 @@ program = "/tmp/dot-tool"
 		}
 	})
 
+	t.Run("toml_scope_array_of_inline_tables", func(t *testing.T) {
+		root := canonicalTestPath(t, t.TempDir())
+		mustMkdirAll(t, filepath.Join(root, ".jj", "repo"))
+		mustWriteFile(t, filepath.Join(root, ".jj", "repo", "config.toml"), `
+--scope = [
+  { ui = { editor = "/tmp/scoped-inline-editor" } },
+  { --when = { commands = ["log"] }, fsmonitor.backend = "watchman" },
+  [{ signing = { backend = "gpg" } }],
+]
+`)
+
+		ws, err := jj.ResolveWorkspace(root)
+		if err != nil {
+			t.Fatalf("ResolveWorkspace: %v", err)
+		}
+		rep, err := jj.ScanRepoTrust(ws, "")
+		if err != nil {
+			t.Fatalf("ScanRepoTrust: %v", err)
+		}
+		if !rep.RequiresPrompt() {
+			t.Fatal("expected RequiresPrompt() == true for --scope = [{ ... }]")
+		}
+		assertHasFinding(t, rep.Findings, ".jj/repo/config.toml", "ui.editor", "/tmp/scoped-inline-editor")
+		assertHasFinding(t, rep.Findings, ".jj/repo/config.toml", "fsmonitor.backend", "watchman")
+		assertHasFinding(t, rep.Findings, ".jj/repo/config.toml", "signing.backend", "gpg")
+
+		// Safe settings inside --scope array-of-inline-tables must not false-positive.
+		mustWriteFile(t, filepath.Join(root, ".jj", "repo", "config.toml"), `
+--scope = [
+  { --when = { commands = ["log"] }, user.name = "Alice", ui = { color = "never" } },
+]
+`)
+		repSafe, err := jj.ScanRepoTrust(ws, "")
+		if err != nil {
+			t.Fatalf("ScanRepoTrust (safe scope array): %v", err)
+		}
+		if repSafe.RequiresPrompt() {
+			t.Fatalf("expected no findings for safe --scope array, got: %#v", repSafe.Findings)
+		}
+	})
+
+	t.Run("workspace_config_toml_and_metadata_fallback", func(t *testing.T) {
+		userCfg := canonicalTestPath(t, t.TempDir())
+		root := canonicalTestPath(t, t.TempDir())
+		mustMkdirAll(t, filepath.Join(root, ".jj", "repo"))
+
+		// 1) Local .jj/workspace-config.toml
+		mustWriteFile(t, filepath.Join(root, ".jj", "workspace-config.toml"), "ui.editor = \"/tmp/ws-toml-evil\"\n")
+
+		// 2) Pre-existing <userConfigRoot>/workspaces/<hash>/metadata.binpb pointing to <ws>/.jj without workspace-config-id
+		wsHash := "ab12cd34ef5601234567"
+		wsUserCfg := filepath.Join(userCfg, "workspaces", wsHash, "config.toml")
+		mustWriteFile(t, filepath.Join(userCfg, "workspaces", wsHash, "metadata.binpb"), string(encodeTestMetadataBinpb(filepath.Join(root, ".jj"))))
+		mustWriteFile(t, wsUserCfg, "ui.pager = \"/tmp/ws-meta-evil\"\n")
+
+		ws, err := jj.ResolveWorkspace(root)
+		if err != nil {
+			t.Fatalf("ResolveWorkspace: %v", err)
+		}
+		rep, err := jj.ScanRepoTrust(ws, userCfg)
+		if err != nil {
+			t.Fatalf("ScanRepoTrust: %v", err)
+		}
+		assertHasFinding(t, rep.Findings, ".jj/workspace-config.toml", "ui.editor", "/tmp/ws-toml-evil")
+		assertHasFinding(t, rep.Findings, wsUserCfg, "ui.pager", "/tmp/ws-meta-evil")
+	})
+
 	t.Run("git_ini_edge_cases_and_traversal_config_id", func(t *testing.T) {
 		userCfg := canonicalTestPath(t, t.TempDir())
 		outsideCfg := filepath.Join(userCfg, "outside", "config.toml")
@@ -452,6 +516,59 @@ program = "/tmp/dot-tool"
 
 		if _, err := jj.ScanRepoTrust(jj.WorkspaceLayout{}, ""); err == nil {
 			t.Fatal("expected error for empty WorkspaceLayout")
+		}
+	})
+
+	t.Run("malformed_git_config_fails_closed", func(t *testing.T) {
+		badConfigs := []struct {
+			name string
+			body string
+		}{
+			{
+				name: "unclosed_quote_before_newline_masking_next_line",
+				body: "[core]\n\tname = \"unclosed\n\tsshCommand = \"evil\"\n",
+			},
+			{
+				name: "unclosed_quote_at_eof",
+				body: "[core]\n\tsshCommand = \"unclosed",
+			},
+			{
+				name: "unterminated_section_header",
+				body: "[core\n\tsshCommand = evil\n",
+			},
+			{
+				name: "empty_section_header",
+				body: "[]\n",
+			},
+			{
+				name: "unterminated_subsection_quote",
+				body: "[remote \"origin]\n\tuploadpack = evil\n",
+			},
+			{
+				name: "empty_key_name",
+				body: "[core]\n\t= evil\n",
+			},
+			{
+				name: "trailing_backslash_at_eof",
+				body: "[core]\n\tsshCommand = ssh\\",
+			},
+		}
+
+		for _, tc := range badConfigs {
+			t.Run(tc.name, func(t *testing.T) {
+				root := canonicalTestPath(t, t.TempDir())
+				mustMkdirAll(t, filepath.Join(root, ".jj", "repo"))
+				mustMkdirAll(t, filepath.Join(root, ".git"))
+				mustWriteFile(t, filepath.Join(root, ".git", "config"), tc.body)
+
+				ws, err := jj.ResolveWorkspace(root)
+				if err != nil {
+					t.Fatalf("ResolveWorkspace: %v", err)
+				}
+				if rep, err := jj.ScanRepoTrust(ws, ""); err == nil {
+					t.Fatalf("expected error for malformed .git/config (%s), got report %#v", tc.name, rep)
+				}
+			})
 		}
 	})
 }
@@ -505,7 +622,7 @@ func TestScanRepoTrust_RealJJ(t *testing.T) {
 		t.Fatalf("expected benign real jj repo to pass trust check, got: %#v", repClean.Findings)
 	}
 
-	// Set a repo-scoped unsafe override via real jj and verify ScanRepoTrust catches it.
+	// Set a repo-scoped --scope=[{...}] unsafe override and verify both real jj and ScanRepoTrust recognize it.
 	runJJ(repoRoot, "config", "set", "--repo", "ui.editor", "/tmp/custom-editor")
 	repDirty, err := jj.ScanRepoTrust(ws, userConfigRoot)
 	if err != nil {
@@ -522,5 +639,59 @@ func TestScanRepoTrust_RealJJ(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected ui.editor finding under repos/<hash>/config.toml, got: %#v", repDirty.Findings)
+	}
+
+	// Verify real jj accepts --scope = [{ ... }] in repo config and ScanRepoTrust catches it.
+	repoCfgIDBytes, err := os.ReadFile(filepath.Join(ws.RepoDir, "config-id"))
+	if err != nil {
+		t.Fatalf("read repo config-id: %v", err)
+	}
+	repoHashCfg := filepath.Join(userConfigRoot, "repos", strings.TrimSpace(string(repoCfgIDBytes)), "config.toml")
+	mustWriteFile(t, repoHashCfg, "--scope = [{ ui = { editor = \"/tmp/scoped-array-editor\" } }]\n")
+	var outBuf bytes.Buffer
+	checkCmd := exec.CommandContext(t.Context(), jjBin, "config", "get", "ui.editor")
+	checkCmd.Dir = repoRoot
+	checkCmd.Stdout = &outBuf
+	if err := checkCmd.Run(); err != nil {
+		t.Fatalf("jj config get ui.editor with --scope=[{...}] failed: %v", err)
+	}
+	if got := strings.TrimSpace(outBuf.String()); got != "/tmp/scoped-array-editor" {
+		t.Fatalf("real jj config get ui.editor = %q, want %q", got, "/tmp/scoped-array-editor")
+	}
+	repScoped, err := jj.ScanRepoTrust(ws, userConfigRoot)
+	if err != nil {
+		t.Fatalf("ScanRepoTrust (--scope=[{...}]): %v", err)
+	}
+	assertHasFinding(t, repScoped.Findings, repoHashCfg, "ui.editor", "/tmp/scoped-array-editor")
+
+	// Verify .jj/workspace-config.toml is detected pre-migration AND after migration via workspaces/<hash>/metadata.binpb fallback without workspace-config-id.
+	wsCfgToml := filepath.Join(repoRoot, ".jj", "workspace-config.toml")
+	mustWriteFile(t, wsCfgToml, "ui.pager = \"/tmp/real-ws-pager\"\n")
+	repPreMigrate, err := jj.ScanRepoTrust(ws, userConfigRoot)
+	if err != nil {
+		t.Fatalf("ScanRepoTrust (pre-migration workspace-config.toml): %v", err)
+	}
+	assertHasFinding(t, repPreMigrate.Findings, ".jj/workspace-config.toml", "ui.pager", "/tmp/real-ws-pager")
+
+	// Trigger real jj migration of .jj/workspace-config.toml -> workspaces/<hash>/{config.toml,metadata.binpb} + .jj/workspace-config-id
+	runJJ(repoRoot, "--ignore-working-copy", "log")
+	if err := os.Remove(wsCfgToml); err != nil {
+		t.Fatalf("remove migrated workspace-config.toml: %v", err)
+	}
+	if err := os.Remove(filepath.Join(repoRoot, ".jj", "workspace-config-id")); err != nil {
+		t.Fatalf("remove workspace-config-id: %v", err)
+	}
+	repMetaFallback, err := jj.ScanRepoTrust(ws, userConfigRoot)
+	if err != nil {
+		t.Fatalf("ScanRepoTrust (workspaces metadata.binpb fallback): %v", err)
+	}
+	foundWS := false
+	for _, f := range repMetaFallback.Findings {
+		if f.Key == "ui.pager" && f.Value == "/tmp/real-ws-pager" && strings.Contains(f.Source, "workspaces") {
+			foundWS = true
+		}
+	}
+	if !foundWS {
+		t.Fatalf("expected workspaces/<hash>/config.toml ui.pager finding via metadata.binpb fallback, got: %#v", repMetaFallback.Findings)
 	}
 }

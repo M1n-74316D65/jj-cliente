@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -231,18 +232,18 @@ func TestResolveWorkspace_SecondaryPointerAndColocatedWorktree(t *testing.T) {
 	})
 
 	t.Run("never_spawns_jj", func(t *testing.T) {
+		binDir := t.TempDir()
 		marker := filepath.Join(t.TempDir(), "jj-spawned")
-		fakeBin := writeFakeJJBinary(t, "jj", "should-not-run\n", "", 99)
-		binDir := filepath.Dir(fakeBin)
-		if runtime.GOOS != "windows" {
-			trapScript := "#!/bin/sh\ntouch " + shellQuote(marker) + "\nexit 99\n"
-			if err := os.WriteFile(fakeBin, []byte(trapScript), 0o755); err != nil {
-				t.Fatalf("write trap jj: %v", err)
-			}
-		} else {
-			_ = marker
-		}
+		trapPath := writeSpawnTrapBinary(t, binDir, "jj", marker)
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		resolved, err := exec.LookPath("jj")
+		if err != nil {
+			t.Fatalf("exec.LookPath(jj) failed: %v", err)
+		}
+		if canonicalTestPath(t, resolved) != canonicalTestPath(t, trapPath) {
+			t.Fatalf("LookPath(jj) = %q, want trap %q", resolved, trapPath)
+		}
 
 		root := canonicalTestPath(t, t.TempDir())
 		mustMkdirAll(t, filepath.Join(root, ".jj", "repo"))
@@ -254,6 +255,32 @@ func TestResolveWorkspace_SecondaryPointerAndColocatedWorktree(t *testing.T) {
 			t.Fatalf("ResolveWorkspace spawned jj unexpectedly (marker %s exists)", marker)
 		}
 	})
+}
+
+func writeSpawnTrapBinary(t *testing.T, binDir, name, markerPath string) string {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		p := filepath.Join(binDir, name)
+		script := "#!/bin/sh\ntouch " + shellQuote(markerPath) + "\nexit 99\n"
+		if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+			t.Fatalf("write trap script %s: %v", p, err)
+		}
+		return p
+	}
+
+	srcDir := t.TempDir()
+	mainGo := "package main\nimport \"os\"\nfunc main() {\n\t_ = os.WriteFile(" +
+		strconv.Quote(markerPath) + ", []byte(\"spawned\"), 0o600)\n\tos.Exit(99)\n}\n"
+	srcFile := filepath.Join(srcDir, "main.go")
+	if err := os.WriteFile(srcFile, []byte(mainGo), 0o600); err != nil {
+		t.Fatalf("write trap main.go: %v", err)
+	}
+	exe := filepath.Join(binDir, name+".exe")
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", exe, srcFile)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build trap binary %s: %v\n%s", exe, err, out)
+	}
+	return exe
 }
 
 func TestResolveWorkspace_RealJJ(t *testing.T) {
