@@ -4,6 +4,7 @@ package logview
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -12,6 +13,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/graph"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/bookmarks"
 )
 
 // Presets lists quick-select revset chips displayed above the log list.
@@ -91,6 +93,12 @@ type State struct {
 	OnSquashIntoParent  func(row jj.LogRow)
 	OnOpenRebase        func(commitIDs []string)
 	OnResolveDivergence func(changeID, commitID string)
+
+	HoverTargetCommit *ui.Signal[string]
+	HoverZone         *ui.Signal[DropZone]
+	HoverCommand      *ui.Signal[string]
+	OnDropRevisions   func(sourceIDs []string, targetCommitID string, zone DropZone, action DropAction)
+	OnDropBookmark    func(bookmarkName, targetCommitID string)
 }
 
 // AccessibleRowLabel builds a screen-reader label describing change/commit ID,
@@ -231,6 +239,15 @@ func View(st *State) {
 			RowHeight(54).
 			Select(st.SelectedCommitID).
 			SelectMany(st.SelectedSet).
+			DragRows(func(indices []int) any {
+				return dragPayloadForIndices(st, indices)
+			}).
+			DragLabel(func(indices []int) string {
+				if p, ok := dragPayloadForIndices(st, indices).(DragPayload); ok {
+					return p.Label
+				}
+				return ""
+			}).
 			NearEnd(50).
 			EndReached(func(last int) {
 				if st.OnLoadMore != nil {
@@ -312,6 +329,25 @@ func View(st *State) {
 			}
 			return false
 		}).Ref(&st.ListEl)
+	})
+
+	ui.Show(func() bool {
+		return st.HoverCommand != nil && st.HoverCommand.Get() != ""
+	}, func() {
+		ui.Overlay(func() {
+			ui.Row().Style(
+				s.Position(s.Absolute),
+				s.Bottom(12),
+				s.Right(12),
+				s.Padding(6, 12),
+				s.Radius(6),
+				s.Background(s.Palette.Surface),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Accent),
+			).Children(func() {
+				ui.Text(st.HoverCommand).Style(theme.MonoSmall, s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent))
+			})
+		})
 	})
 }
 
@@ -421,29 +457,62 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 		})
 	})
 
-	ui.Row().Style(
+	changePrefix := row.ChangeShort.Prefix
+	changeRest := row.ChangeShort.Rest
+	if changePrefix == "" && len(row.ChangeID) >= 8 {
+		changePrefix = row.ChangeID[:8]
+	} else if changePrefix == "" {
+		changePrefix = row.ChangeID
+	}
+	if row.Divergent && row.ChangeOffset != nil {
+		changeRest += fmt.Sprintf("/%d", *row.ChangeOffset)
+	}
+	dragID := changePrefix + changeRest
+	if dragID == "" {
+		dragID = shortCommit(row.CommitID)
+	}
+
+	targetCommitID := row.CommitID
+	isImmutable := row.Immutable
+
+	var rowEl ui.Element
+	rowEl = ui.Row().Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.Padding(0, 8),
 		s.Gap(8),
 		s.Align(s.Center),
-	).Children(func() {
+		s.When(func() bool {
+			return st.HoverTargetCommit != nil && st.HoverZone != nil &&
+				st.HoverTargetCommit.Get() == targetCommitID && st.HoverZone.Get() == ZoneBefore
+		}, s.BorderWidth(2, 0, 0, 0), s.BorderColor(s.Palette.Accent), s.Background(s.Palette.SurfaceHover)),
+		s.When(func() bool {
+			return st.HoverTargetCommit != nil && st.HoverZone != nil &&
+				st.HoverTargetCommit.Get() == targetCommitID && st.HoverZone.Get() == ZoneOnto
+		}, s.BorderWidth(1), s.BorderColor(s.Palette.Accent), s.Background(s.Palette.SurfaceHover)),
+		s.When(func() bool {
+			return st.HoverTargetCommit != nil && st.HoverZone != nil &&
+				st.HoverTargetCommit.Get() == targetCommitID && st.HoverZone.Get() == ZoneAfter
+		}, s.BorderWidth(0, 0, 2, 0), s.BorderColor(s.Palette.Accent), s.Background(s.Palette.SurfaceHover)),
+	)
+
+	rowEl.Children(func() {
+		if !isRoot && !isImmutable {
+			ui.Text("⋮⋮").
+				Label("Drag "+dragID).
+				Style(
+					s.Padding(2, 4),
+					s.FontSize(11),
+					theme.Muted,
+					s.NoShrink(true),
+				)
+		}
+
 		GraphCell(it.Graph, it.MaxLanes, it.ShowRawGraph)
 
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Gap(3)).Children(func() {
 			// Line 1: IDs + bookmarks + workspace + conflict/state badges.
 			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(false)).Children(func() {
-				changePrefix := row.ChangeShort.Prefix
-				changeRest := row.ChangeShort.Rest
-				if changePrefix == "" && len(row.ChangeID) >= 8 {
-					changePrefix = row.ChangeID[:8]
-				} else if changePrefix == "" {
-					changePrefix = row.ChangeID
-				}
-				if row.Divergent && row.ChangeOffset != nil {
-					changeRest += fmt.Sprintf("/%d", *row.ChangeOffset)
-				}
-
 				ui.Row().Style(s.Gap(0), s.NoShrink(true)).Children(func() {
 					ui.Text(changePrefix).Style(theme.MonoSmall, s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent))
 					if changeRest != "" {
@@ -510,7 +579,7 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 				}
 				if isRoot {
 					ui.Text("root").Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText), s.NoShrink(true))
-				} else if row.Immutable {
+				} else if isImmutable {
 					ui.Text("immutable").Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText), s.NoShrink(true))
 				}
 				if row.Hidden {
@@ -539,6 +608,85 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 			})
 		})
 	})
+
+	rowEl.OnDragOver(func(v DragPayload, over bool) {
+		if !over {
+			clearHoverFor(st, targetCommitID)
+		}
+	}).OnDragMove(func(v DragPayload, at ui.Point) {
+		if len(v.CommitIDs) == 0 || slices.Contains(v.CommitIDs, targetCommitID) {
+			clearHoverFor(st, targetCommitID)
+			return
+		}
+		mods := ui.Current().Modifiers()
+		action := DropActionFromMods(mods)
+		b := rowEl.Bounds()
+		zone := ComputeDropZone(at.Y-b.Y, b.H)
+		if action == DropSquash && (isRoot || isImmutable) {
+			setHover(st, targetCommitID, zone, "Cannot squash into immutable/root revision")
+			return
+		}
+		setHover(st, targetCommitID, zone, FormatDropCommand(v, targetCommitID, dragID, zone, action))
+	}).OnDrop(func(v DragPayload, at ui.Point) {
+		clearHover(st)
+		if len(v.CommitIDs) == 0 || slices.Contains(v.CommitIDs, targetCommitID) {
+			return
+		}
+		mods := ui.Current().Modifiers()
+		action := DropActionFromMods(mods)
+		if action == DropSquash && (isRoot || isImmutable) {
+			return
+		}
+		b := rowEl.Bounds()
+		zone := ComputeDropZone(at.Y-b.Y, b.H)
+		if st.OnDropRevisions != nil {
+			st.OnDropRevisions(slices.Clone(v.CommitIDs), targetCommitID, zone, action)
+		}
+	}).OnDragOver(func(v bookmarks.DragPayload, over bool) {
+		if over && !isRoot && v.Name != "" {
+			setHover(st, targetCommitID, ZoneOnto, fmt.Sprintf("jj bookmark move -t %s -- %s", dragID, v.Name))
+			return
+		}
+		if !over {
+			clearHoverFor(st, targetCommitID)
+		}
+	}).OnDrop(func(v bookmarks.DragPayload, _ ui.Point) {
+		clearHover(st)
+		if !isRoot && v.Name != "" && st.OnDropBookmark != nil {
+			st.OnDropBookmark(v.Name, targetCommitID)
+		}
+	})
+}
+
+func setHover(st *State, commitID string, zone DropZone, cmd string) {
+	if st == nil {
+		return
+	}
+	if st.HoverTargetCommit != nil {
+		st.HoverTargetCommit.Set(commitID)
+	}
+	if st.HoverZone != nil {
+		st.HoverZone.Set(zone)
+	}
+	if st.HoverCommand != nil {
+		st.HoverCommand.Set(cmd)
+	}
+}
+
+// ClearHover resets any active drag-over highlight and command preview.
+func ClearHover(st *State) {
+	clearHover(st)
+}
+
+func clearHover(st *State) {
+	setHover(st, "", ZoneNone, "")
+}
+
+func clearHoverFor(st *State, commitID string) {
+	if st == nil || st.HoverTargetCommit == nil || st.HoverTargetCommit.Peek() != commitID {
+		return
+	}
+	clearHover(st)
 }
 
 func moveSelection(st *State, delta int) {
@@ -639,4 +787,52 @@ func anyImmutable(rows []jj.LogRow) bool {
 		}
 	}
 	return false
+}
+
+func shortChangeLabel(row jj.LogRow) string {
+	prefix := row.ChangeShort.Prefix
+	rest := row.ChangeShort.Rest
+	if prefix == "" && len(row.ChangeID) >= 8 {
+		prefix = row.ChangeID[:8]
+	} else if prefix == "" {
+		prefix = row.ChangeID
+	}
+	if row.Divergent && row.ChangeOffset != nil {
+		rest += fmt.Sprintf("/%d", *row.ChangeOffset)
+	}
+	lbl := prefix + rest
+	if lbl == "" {
+		return shortCommit(row.CommitID)
+	}
+	return lbl
+}
+
+func dragPayloadForIndices(st *State, indices []int) any {
+	if st == nil || st.Items == nil || len(indices) == 0 {
+		return nil
+	}
+	items := st.Items.Peek()
+	var ids []string
+	var firstLabel string
+	for _, idx := range indices {
+		if idx < 0 || idx >= len(items) {
+			continue
+		}
+		r := items[idx].Row
+		if r.CommitID == "" || r.IsRoot() || r.Immutable {
+			continue
+		}
+		if len(ids) == 0 {
+			firstLabel = shortChangeLabel(r)
+		}
+		ids = append(ids, r.CommitID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	lbl := firstLabel
+	if len(ids) > 1 {
+		lbl = fmt.Sprintf("%d revisions", len(ids))
+	}
+	return DragPayload{CommitIDs: ids, Label: lbl}
 }

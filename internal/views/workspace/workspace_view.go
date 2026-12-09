@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -121,6 +122,14 @@ type Model struct {
 	bmMoveDialogMsg  *ui.Signal[string]
 	bmMoveName       string
 	bmMoveTarget     string
+
+	dropDialogOpen  *ui.Signal[bool]
+	dropDialogTitle *ui.Signal[string]
+	dropDialogMsg   *ui.Signal[string]
+	dropAction      logview.DropAction
+	dropSourceIDs   []string
+	dropTargetID    string
+	dropZone        logview.DropZone
 }
 
 // NewModel creates a Workspace Model bound to svc and prefs.
@@ -182,6 +191,9 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		restoreDialogMsg:   ui.NewSignal(""),
 		bmMoveDialogOpen:   ui.NewSignal(false),
 		bmMoveDialogMsg:    ui.NewSignal(""),
+		dropDialogOpen:     ui.NewSignal(false),
+		dropDialogTitle:    ui.NewSignal("Confirm Drop?"),
+		dropDialogMsg:      ui.NewSignal(""),
 		LeftTab:            ui.NewSignal(0),
 	}
 	m.Toasts = toast.NewState(toast.DefaultAutoHide, m.dispatch)
@@ -316,6 +328,15 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		},
 		OnResolveDivergence: func(changeID, commitID string) {
 			m.OpenDivergence(changeID, commitID)
+		},
+		HoverTargetCommit: ui.NewSignal(""),
+		HoverZone:         ui.NewSignal(logview.ZoneNone),
+		HoverCommand:      ui.NewSignal(""),
+		OnDropRevisions: func(sourceIDs []string, targetCommitID string, zone logview.DropZone, action logview.DropAction) {
+			m.HandleDropRevisions(sourceIDs, targetCommitID, zone, action)
+		},
+		OnDropBookmark: func(bookmarkName, targetCommitID string) {
+			m.ConfirmMoveBookmark(bookmarkName, targetCommitID)
 		},
 	}
 
@@ -583,6 +604,12 @@ func (m *Model) View() {
 		ui.AlertButton{Label: "Cancel"},
 		ui.AlertButton{Label: "Confirm Move", OnClick: func() {
 			m.MoveBookmark(m.bmMoveName, m.bmMoveTarget)
+		}},
+	)
+	ui.AlertDialog(m.dropDialogOpen, m.dropDialogTitle, m.dropDialogMsg,
+		ui.AlertButton{Label: "Cancel"},
+		ui.AlertButton{Label: "Confirm Drop", OnClick: func() {
+			m.executeDrop(m.dropSourceIDs, m.dropTargetID, m.dropZone, m.dropAction)
 		}},
 	)
 }
@@ -1094,7 +1121,7 @@ func (m *Model) SquashIntoParent(row jj.LogRow) {
 	}
 	m.RunWriteOp(repo.WriteOp{
 		Label:    "Squash into parent",
-		Args:     jj.SquashArgs([]string{row.CommitID}, "", "", false, false),
+		Args:     jj.SquashArgs([]string{row.CommitID}, "", "", true, false),
 		Undoable: true,
 	}, func(_ repo.WriteResult) {
 		m.pendingWCSelect = row.WC
@@ -1214,6 +1241,61 @@ func (m *Model) ExecuteRebase(mode jj.RebaseMode, sources []string, destKind int
 	m.RunWriteOp(repo.WriteOp{
 		Label:    "Rebase",
 		Args:     jj.RebaseArgs(mode, sources, onto, after, before, skipEmptied),
+		Undoable: true,
+	}, nil)
+}
+
+// HandleDropRevisions confirms (when >1 revision or squash) and runs a drag-and-drop rebase or squash.
+func (m *Model) HandleDropRevisions(sourceIDs []string, targetCommitID string, zone logview.DropZone, action logview.DropAction) {
+	if m.svc == nil || len(sourceIDs) == 0 || targetCommitID == "" || slices.Contains(sourceIDs, targetCommitID) {
+		return
+	}
+	if len(sourceIDs) > 1 || action == logview.DropSquash {
+		preview := logview.FormatDropCommand(logview.DragPayload{CommitIDs: sourceIDs}, targetCommitID, "", zone, action)
+		title := "Confirm Rebase?"
+		if action == logview.DropSquash {
+			title = "Confirm Squash?"
+		}
+		m.dropSourceIDs = slices.Clone(sourceIDs)
+		m.dropTargetID = targetCommitID
+		m.dropZone = zone
+		m.dropAction = action
+		m.dropDialogTitle.Set(title)
+		m.dropDialogMsg.Set(fmt.Sprintf("Run `%s`?", preview))
+		m.dropDialogOpen.Set(true)
+		return
+	}
+	m.executeDrop(sourceIDs, targetCommitID, zone, action)
+}
+
+func (m *Model) executeDrop(sourceIDs []string, targetCommitID string, zone logview.DropZone, action logview.DropAction) {
+	if m.svc == nil || len(sourceIDs) == 0 || targetCommitID == "" || slices.Contains(sourceIDs, targetCommitID) {
+		return
+	}
+	if action == logview.DropSquash {
+		m.RunWriteOp(repo.WriteOp{
+			Label:    "Squash",
+			Args:     jj.SquashArgs(sourceIDs, targetCommitID, "", true, false),
+			Undoable: true,
+		}, nil)
+		return
+	}
+	mode := jj.RebaseRevision
+	if action == logview.DropRebaseSource {
+		mode = jj.RebaseSource
+	}
+	var onto, after, before []string
+	switch zone {
+	case logview.ZoneBefore:
+		before = []string{targetCommitID}
+	case logview.ZoneAfter:
+		after = []string{targetCommitID}
+	default:
+		onto = []string{targetCommitID}
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Rebase",
+		Args:     jj.RebaseArgs(mode, sourceIDs, onto, after, before, false),
 		Undoable: true,
 	}, nil)
 }
@@ -1564,6 +1646,9 @@ func (m *Model) loadRevision(commitID string) {
 }
 
 func (m *Model) rebuildLogItems() {
+	if m.LogState != nil {
+		logview.ClearHover(m.LogState)
+	}
 	rows := m.RawRows.Peek()
 	m.Rows.Set(logview.BuildItems(rows, m.GraphLay, m.ShowGitRemote.Peek(), m.ShowRawGraph.Peek()))
 }

@@ -519,3 +519,207 @@ func TestE2E_M2_BookmarksAndConflictResolution(t *testing.T) {
 	}
 	t.Fatalf("resolved topic bookmark not found in final list: %+v", bmsAfter)
 }
+
+func TestE2E_M2_RebaseAndSquash(t *testing.T) {
+	jjBin, _ := requireJJAndGit(t)
+	tmpRoot := shortTempDir(t)
+	setupIsolatedJJEnv(t, tmpRoot)
+
+	dir := filepath.Join(tmpRoot, "repo")
+	initColocatedJJ(t, jjBin, dir)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	runner := &jj.ExecRunner{Bin: jjBin, Repo: dir}
+	verOut, err := runner.Read(ctx, "--version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ver, err := jj.ParseVersion(string(verOut.Stdout))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build tree: main -> a1 -> a2, plus main -> b1.
+	mustWriteFile(t, filepath.Join(dir, "m.txt"), "main\n")
+	runRawJJ(t, jjBin, dir, "commit", "-m", "main")
+	mainID := strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--no-graph", "-r", `description(substring:"main")`, "-T", "commit_id"))
+
+	mustWriteFile(t, filepath.Join(dir, "a1.txt"), "a1\n")
+	runRawJJ(t, jjBin, dir, "commit", "-m", "a1")
+	mustWriteFile(t, filepath.Join(dir, "a2.txt"), "a2\n")
+	runRawJJ(t, jjBin, dir, "commit", "-m", "a2")
+
+	runRawJJ(t, jjBin, dir, "new", mainID)
+	mustWriteFile(t, filepath.Join(dir, "b1.txt"), "b1\n")
+	runRawJJ(t, jjBin, dir, "commit", "-m", "b1")
+
+	a1ID := strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--no-graph", "-r", `description(substring:"a1")`, "-T", "commit_id"))
+	a2ID := strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--no-graph", "-r", `description(substring:"a2")`, "-T", "commit_id"))
+	b1ID := strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--no-graph", "-r", `description(substring:"b1")`, "-T", "commit_id"))
+
+	ws, err := jj.ResolveWorkspace(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefs := app.NewAppPrefs(app.NewMemoryPrefsStore())
+	svc := repo.NewService(repo.ServiceOptions{
+		Layout:  ws,
+		Version: ver,
+		Runner:  runner,
+	})
+	m := workspace.NewModel(svc, prefs, nil)
+	t.Cleanup(func() {
+		m.Close()
+		svc.Close()
+	})
+
+	tt := ui.NewTester(m.View, 1280, 900)
+	t.Cleanup(tt.Close)
+
+	m.Refresh()
+	waitLogReady(t, tt, m, a1ID, a2ID, b1ID)
+
+	// Rebase 2 revisions [a1, a2] onto b1 via DnD handler confirmation flow.
+	m.SelectedSet.Clear()
+	m.SelectedSet.Add(a1ID)
+	m.SelectedSet.Add(a2ID)
+	tt.Frame()
+
+	dragA1, ok := tt.Find("Drag " + changeShortForCommit(m.RawRows.Peek(), a1ID))
+	if !ok {
+		t.Fatalf("Drag handle for a1 not found")
+	}
+	targetB1, ok := tt.Find("Drag " + changeShortForCommit(m.RawRows.Peek(), b1ID))
+	if !ok {
+		t.Fatalf("Drag handle for b1 not found")
+	}
+	from := dragA1.Center()
+	to := ui.Point{X: targetB1.X + 120, Y: targetB1.Center().Y}
+
+	tt.PressButton(from, 0, 1)
+	tt.MoveTo(ui.Point{X: from.X + 16, Y: from.Y + 4})
+	tt.MoveTo(to)
+	tt.ReleaseButton(to, 0)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if _, ok := tt.Find("Confirm Drop"); ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := tt.Click("Confirm Drop"); err != nil {
+		t.Fatalf("Click Confirm Drop (multi-rebase): %v; texts=%v", err, tt.Texts())
+	}
+
+	// Wait until a1's parent becomes b1.
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		p := strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--no-graph", "-r", `description(substring:"a1")`, "-T", `parents.map(|c| c.commit_id()).join(",")`))
+		if p == b1ID {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--no-graph", "-r", `description(substring:"a1")`, "-T", `parents.map(|c| c.commit_id()).join(",")`)); got != b1ID {
+		t.Fatalf("expected a1 parent = b1 (%s), got %q", b1ID, got)
+	}
+
+	// Now squash new a2 into new a1 via Alt-drag!
+	m.SelectedSet.Clear()
+	tt.Frame()
+	newA1ID := strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--no-graph", "-r", `description(substring:"a1")`, "-T", "commit_id"))
+	newA2ID := strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--no-graph", "-r", `description(substring:"a2")`, "-T", "commit_id"))
+	waitLogReady(t, tt, m, newA1ID, newA2ID)
+
+	dragA2, ok := tt.Find("Drag " + changeShortForCommit(m.RawRows.Peek(), newA2ID))
+	if !ok {
+		t.Fatalf("Drag handle for newA2 (%s) not found after rebase refresh; rawRows=%d", newA2ID, len(m.RawRows.Peek()))
+	}
+	targetA1, ok := tt.Find("Drag " + changeShortForCommit(m.RawRows.Peek(), newA1ID))
+	if !ok {
+		t.Fatalf("Drag handle for newA1 (%s) not found after rebase refresh; rawRows=%d", newA1ID, len(m.RawRows.Peek()))
+	}
+
+	tt.HoldModifiers(ui.Alt)
+	from = dragA2.Center()
+	to = ui.Point{X: targetA1.X + 120, Y: targetA1.Center().Y}
+	tt.PressButton(from, 0, 1)
+	tt.MoveTo(ui.Point{X: from.X + 16, Y: from.Y + 4})
+	tt.MoveTo(to)
+	tt.ReleaseButton(to, 0)
+	tt.HoldModifiers(0)
+
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if _, ok := tt.Find("Confirm Drop"); ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := tt.Click("Confirm Drop"); err != nil {
+		t.Fatalf("Click Confirm Drop (squash): %v; texts=%v", err, tt.Texts())
+	}
+
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		out := runRawJJ(t, jjBin, dir, "file", "list", "-r", `description(substring:"a1")`)
+		if strings.Contains(out, "a1.txt") && strings.Contains(out, "a2.txt") {
+			if u := tt.Untracked(); len(u) > 0 {
+				t.Fatalf("untracked UI elements: %v", u)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("expected a1 after squash to contain both a1.txt and a2.txt; cmds=%+v", m.CmdEntries.Peek())
+}
+
+func waitLogReady(t *testing.T, tt *ui.Tester, m *workspace.Model, wantCommitIDs ...string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		bmDone := m.BookmarksState == nil || !m.BookmarksState.Loading.Peek()
+		if !m.LoadingLog.Peek() && !m.LoadingRev.Peek() && bmDone {
+			rows := m.RawRows.Peek()
+			allFound := len(rows) > 0
+			for _, want := range wantCommitIDs {
+				found := false
+				for _, r := range rows {
+					if r.CommitID == want {
+						found = true
+						break
+					}
+				}
+				if !found {
+					allFound = false
+					break
+				}
+			}
+			if allFound {
+				tt.Frame()
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for log commits %v (loading=%v revLoading=%v rows=%d)", wantCommitIDs, m.LoadingLog.Peek(), m.LoadingRev.Peek(), len(m.RawRows.Peek()))
+}
+
+func changeShortForCommit(rows []jj.LogRow, commitID string) string {
+	for _, r := range rows {
+		if r.CommitID == commitID {
+			if s := r.ChangeShort.Prefix + r.ChangeShort.Rest; s != "" {
+				return s
+			}
+			return r.ChangeID
+		}
+	}
+	return commitID
+}
