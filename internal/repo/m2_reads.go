@@ -142,3 +142,27 @@ func (s *Service) CountRevset(revset string, onResult func(count int, err error)
 		}
 	}()
 }
+
+// ListRemotes asynchronously loads configured Git remotes via `jj git remote list`.
+func (s *Service) ListRemotes(onResult func(remotes []jj.GitRemote, err error)) {
+	if s.closed.Load() || s.runner == nil {
+		return
+	}
+	args := s.applyAtOp(jj.GitRemoteListArgs())
+	go func() {
+		res, err := s.runner.Read(s.ctx, args...)
+		if s.ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			if onResult != nil {
+				onResult(nil, err)
+			}
+			return
+		}
+		remotes, err := jj.ParseGitRemotes(res.Stdout)
+		if onResult != nil {
+			onResult(remotes, err)
+		}
+	}()
+}

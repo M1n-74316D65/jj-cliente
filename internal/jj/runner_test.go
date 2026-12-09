@@ -25,6 +25,7 @@ const fakeRunnerHelperSource = `package main
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -103,6 +104,18 @@ func main() {
 		for sc.Scan() {
 			fmt.Println(sc.Text())
 		}
+	case "write-stream-cr-lf":
+		if in, err := io.ReadAll(os.Stdin); err == nil && len(in) > 0 {
+			fmt.Print(string(in))
+		}
+		if v := os.Getenv("JJ_TEST_ENV"); v != "" {
+			fmt.Printf("|ENV=%s", v)
+		}
+		fmt.Fprint(os.Stderr, "Receiving: 10%\rReceiving: 50%\r\nDone!\nTailNoNL")
+	case "write-stream-and-wait":
+		fmt.Fprint(os.Stderr, "step-1\rstep-2\n")
+		_ = os.Stderr.Sync()
+		time.Sleep(30 * time.Second)
 	default:
 		// Check for any accidental unknown mode.
 		if abs, err := filepath.Abs(os.Args[0]); err == nil {
@@ -513,6 +526,75 @@ func TestRunner_ProcessGroupKillAndExit0Stderr(t *testing.T) {
 		}
 		if time.Since(start) >= 2*time.Second {
 			t.Fatalf("Stream callback error took too long to terminate child: %v", time.Since(start))
+		}
+	})
+
+	t.Run("write_stream_cr_lf_stdin_env_and_readonly", func(t *testing.T) {
+		rRO := &jj.ExecRunner{
+			Bin:          fakeBin,
+			Repo:         t.TempDir(),
+			ReadOnlyAtOp: true,
+		}
+		var roErr *jj.CLIError
+		if _, err := rRO.WriteStream(t.Context(), func([]byte) error { return nil }, nil, false, nil, "git", "fetch"); !errors.As(err, &roErr) || roErr.Kind != jj.ErrReadOnlyAtOp {
+			t.Fatalf("expected ErrReadOnlyAtOp for WriteStream with ReadOnlyAtOp=true, got %v", err)
+		}
+
+		r := &jj.ExecRunner{
+			Bin:      fakeBin,
+			Repo:     t.TempDir(),
+			ExtraEnv: []string{"FAKE_JJ_MODE=write-stream-cr-lf"},
+		}
+		var chunks []string
+		res, err := r.WriteStream(t.Context(), func(line []byte) error {
+			chunks = append(chunks, string(line))
+			return nil
+		}, []byte("stdin-payload"), true, []string{"JJ_TEST_ENV=streamed"}, "git", "push")
+		if err != nil {
+			t.Fatalf("WriteStream failed: %v", err)
+		}
+		wantChunks := []string{"Receiving: 10%", "Receiving: 50%", "Done!", "TailNoNL"}
+		if !reflect.DeepEqual(chunks, wantChunks) {
+			t.Fatalf("WriteStream stderr chunks = %#v, want %#v", chunks, wantChunks)
+		}
+		if string(res.Stdout) != "stdin-payload|ENV=streamed" {
+			t.Fatalf("WriteStream stdout = %q, want %q", string(res.Stdout), "stdin-payload|ENV=streamed")
+		}
+		if string(res.Stderr) != "Receiving: 10%\rReceiving: 50%\r\nDone!\nTailNoNL" {
+			t.Fatalf("WriteStream preserved Result.Stderr mismatch: %q", string(res.Stderr))
+		}
+
+		if _, err := r.WriteStream(t.Context(), nil, nil, false, nil, "--at-op=@-", "git", "push"); !errors.As(err, &roErr) || roErr.Kind != jj.ErrReadOnlyAtOp {
+			t.Fatalf("expected ErrReadOnlyAtOp for --at-op in WriteStream, got %v", err)
+		}
+	})
+
+	t.Run("write_stream_cancel_stops_promptly", func(t *testing.T) {
+		r := &jj.ExecRunner{
+			Bin:      fakeBin,
+			Repo:     t.TempDir(),
+			ExtraEnv: []string{"FAKE_JJ_MODE=write-stream-and-wait"},
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		start := time.Now()
+		var got []string
+		_, err := r.WriteStream(ctx, func(line []byte) error {
+			got = append(got, string(line))
+			if len(got) == 2 {
+				cancel()
+			}
+			return nil
+		}, nil, false, nil, "git", "fetch")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if elapsed := time.Since(start); elapsed >= 2*time.Second {
+			t.Fatalf("WriteStream cancel took %v (want < 2s)", elapsed)
+		}
+		if !reflect.DeepEqual(got, []string{"step-1", "step-2"}) {
+			t.Fatalf("WriteStream lines = %#v, want [step-1 step-2]", got)
 		}
 	})
 

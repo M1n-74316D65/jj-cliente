@@ -19,6 +19,7 @@ type WriteOp struct {
 	Stdin      []byte
 	HasStdin   bool
 	Env        []string
+	OnStderr   func(line string)
 	AllowStale bool
 	Undoable   bool
 }
@@ -352,24 +353,20 @@ func (s *Service) executeWriteOp(opCtx context.Context, op WriteOp) WriteResult 
 		res jj.Result
 		err error
 	)
-	if len(op.Env) > 0 {
-		ew, ok := s.runner.(jj.EnvWriter)
-		if !ok {
-			s.syncMu.Unlock()
-			out.Err = errors.New("repo: configured runner does not support EnvWriter")
-			return out
+	if op.OnStderr != nil {
+		if sw, ok := s.runner.(jj.StreamWriter); ok {
+			res, err = sw.WriteStream(runCtx, func(line []byte) error {
+				op.OnStderr(string(line))
+				return nil
+			}, op.Stdin, op.HasStdin, op.Env, op.Args...)
+		} else {
+			res, err = s.execBufferedWrite(runCtx, op)
+			if err == nil || len(res.Stderr) > 0 {
+				emitBufferedStderr(res.Stderr, op.OnStderr)
+			}
 		}
-		res, err = ew.WriteEnv(runCtx, op.Stdin, op.HasStdin, op.Env, op.Args...)
-	} else if op.HasStdin {
-		sw, ok := s.runner.(jj.StdinWriter)
-		if !ok {
-			s.syncMu.Unlock()
-			out.Err = errors.New("repo: configured runner does not support StdinWriter")
-			return out
-		}
-		res, err = sw.WriteStdin(runCtx, op.Stdin, op.Args...)
 	} else {
-		res, err = s.runner.Write(runCtx, op.Args...)
+		res, err = s.execBufferedWrite(runCtx, op)
 	}
 	s.syncMu.Unlock()
 
@@ -410,4 +407,42 @@ func hasAtOpFlagInArgs(args []string) bool {
 		}
 	}
 	return false
+}
+
+func (s *Service) execBufferedWrite(ctx context.Context, op WriteOp) (jj.Result, error) {
+	if len(op.Env) > 0 {
+		ew, ok := s.runner.(jj.EnvWriter)
+		if !ok {
+			return jj.Result{}, errors.New("repo: configured runner does not support EnvWriter")
+		}
+		return ew.WriteEnv(ctx, op.Stdin, op.HasStdin, op.Env, op.Args...)
+	}
+	if op.HasStdin {
+		sw, ok := s.runner.(jj.StdinWriter)
+		if !ok {
+			return jj.Result{}, errors.New("repo: configured runner does not support StdinWriter")
+		}
+		return sw.WriteStdin(ctx, op.Stdin, op.Args...)
+	}
+	return s.runner.Write(ctx, op.Args...)
+}
+
+func emitBufferedStderr(raw []byte, fn func(string)) {
+	if fn == nil || len(raw) == 0 {
+		return
+	}
+	s := string(raw)
+	start := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\r' || s[i] == '\n' {
+			fn(s[start:i])
+			if s[i] == '\r' && i+1 < len(s) && s[i+1] == '\n' {
+				i++
+			}
+			start = i + 1
+		}
+	}
+	if start < len(s) {
+		fn(s[start:])
+	}
 }

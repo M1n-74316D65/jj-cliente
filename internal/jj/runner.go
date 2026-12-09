@@ -53,6 +53,13 @@ type EnvWriter interface {
 	WriteEnv(ctx context.Context, stdin []byte, hasStdin bool, extraEnv []string, args ...string) (Result, error)
 }
 
+// StreamWriter executes mutating commands while streaming stderr lines split on \r and \n.
+type StreamWriter interface {
+	WriteStream(ctx context.Context, onStderr StreamFunc, stdin []byte, hasStdin bool, extraEnv []string, args ...string) (Result, error)
+}
+
+var _ StreamWriter = (*ExecRunner)(nil)
+
 // ExecRunner executes jj subprocesses with per-invocation TOML safety overrides,
 // process-group/job-object cancellation, and exit-0 stderr capture.
 type ExecRunner struct {
@@ -288,6 +295,180 @@ func (r *ExecRunner) runBuffered(ctx context.Context, ignoreWorkingCopy bool, st
 		return res, ClassifyError(fullArgs, exitCode, string(stderrBytes))
 	}
 	return res, nil
+}
+
+// WriteStream executes a mutating jj command with optional stdin and extraEnv,
+// streaming stderr chunks delimited by '\r' or '\n' (treating "\r\n" as one break).
+func (r *ExecRunner) WriteStream(ctx context.Context, onStderr StreamFunc, stdin []byte, hasStdin bool, extraEnv []string, args ...string) (Result, error) {
+	if r == nil {
+		return Result{}, errors.New("jj: nil ExecRunner")
+	}
+	if strings.TrimSpace(r.Bin) == "" {
+		return Result{}, errors.New("jj binary path is empty")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if r.ReadOnlyAtOp || hasAtOpFlag(args) {
+		return Result{}, &CLIError{
+			Kind:     ErrReadOnlyAtOp,
+			Args:     copyStrings(args),
+			ExitCode: -1,
+			Stderr:   "write operations are disabled in read-only --at-op mode",
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+
+	fullArgs := r.buildArgs(false, args)
+	cmdStr := formatCommand(r.Bin, fullArgs)
+	cmd := exec.Command(r.Bin, fullArgs...)
+	prepareCmd(cmd)
+	if strings.TrimSpace(r.Repo) != "" {
+		if info, statErr := os.Stat(r.Repo); statErr == nil && info.IsDir() {
+			cmd.Dir = r.Repo
+		}
+	}
+	if len(r.ExtraEnv) > 0 || len(extraEnv) > 0 {
+		env := os.Environ()
+		if len(r.ExtraEnv) > 0 {
+			env = mergeEnv(env, r.ExtraEnv)
+		}
+		if len(extraEnv) > 0 {
+			env = mergeEnv(env, extraEnv)
+		}
+		cmd.Env = env
+	}
+	if hasStdin {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+
+	var stdoutBuf bytes.Buffer
+	cmd.Stdout = &stdoutBuf
+
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		return Result{Command: cmdStr}, fmt.Errorf("stderr pipe: %w", err)
+	}
+
+	startTime := time.Now()
+	if err := cmd.Start(); err != nil {
+		dur := time.Since(startTime)
+		r.record(startTime, fullArgs, dur, -1, err.Error())
+		return Result{Command: cmdStr, Duration: dur}, fmt.Errorf("start %s: %w", r.Bin, err)
+	}
+
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	ctrl := attachProcess(cmd)
+	watchDone := startCancelWatcher(runCtx, ctrl)
+
+	stderrBytes, cbErr := streamStderrChunked(stderrPipe, runCtx, cancelRun, onStderr)
+
+	// Drain pipe before Wait per os/exec StdoutPipe/StderrPipe contract.
+	if cbErr != nil || ctx.Err() != nil {
+		_, _ = io.Copy(io.Discard, stderrPipe)
+	}
+
+	waitErr := cmd.Wait()
+	ctrl.markDone()
+	<-watchDone
+
+	dur := time.Since(startTime)
+	stdoutBytes := stdoutBuf.Bytes()
+	res := Result{
+		Stdout:   stdoutBytes,
+		Stderr:   stderrBytes,
+		Command:  cmdStr,
+		Duration: dur,
+	}
+
+	exitCode := exitCodeFromWait(waitErr)
+	r.record(startTime, fullArgs, dur, exitCode, string(stderrBytes))
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return res, ctxErr
+	}
+	if cbErr != nil {
+		return res, cbErr
+	}
+	if waitErr != nil {
+		return res, ClassifyError(fullArgs, exitCode, string(stderrBytes))
+	}
+	return res, nil
+}
+
+func streamStderrChunked(
+	r io.Reader,
+	runCtx context.Context,
+	cancelRun context.CancelFunc,
+	onStderr StreamFunc,
+) ([]byte, error) {
+	var (
+		stderrBuf bytes.Buffer
+		pending   []byte
+		lastWasCR bool
+		cbErr     error
+		buf       = make([]byte, 4096)
+	)
+	emit := func(chunk []byte) bool {
+		if runCtx.Err() != nil || onStderr == nil {
+			return runCtx.Err() == nil
+		}
+		if err := onStderr(bytes.Clone(chunk)); err != nil {
+			cbErr = err
+			cancelRun()
+			return false
+		}
+		return true
+	}
+
+	for {
+		n, readErr := r.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			_, _ = stderrBuf.Write(chunk)
+		byteLoop:
+			for _, b := range chunk {
+				switch b {
+				case '\r':
+					if !emit(pending) {
+						break byteLoop
+					}
+					pending = pending[:0]
+					lastWasCR = true
+				case '\n':
+					if lastWasCR {
+						lastWasCR = false
+						continue
+					}
+					if !emit(pending) {
+						break byteLoop
+					}
+					pending = pending[:0]
+				default:
+					lastWasCR = false
+					pending = append(pending, b)
+				}
+			}
+		}
+		if cbErr != nil || runCtx.Err() != nil {
+			break
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				cbErr = readErr
+				cancelRun()
+			}
+			break
+		}
+	}
+	if cbErr == nil && runCtx.Err() == nil && len(pending) > 0 {
+		_ = emit(pending)
+	}
+	return stderrBuf.Bytes(), cbErr
 }
 
 func startCancelWatcher(ctx context.Context, ctrl *procController) <-chan struct{} {

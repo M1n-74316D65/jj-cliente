@@ -252,11 +252,67 @@ func TestCommandBuilders(t *testing.T) {
 				got:  jj.ResolveArgs("", ":editor", "c.txt"),
 				want: []string{"resolve", "--tool", ":editor", "--", `root-file:"c.txt"`},
 			},
+			{
+				name: "GitRemoteListArgs",
+				got:  jj.GitRemoteListArgs(),
+				want: []string{"git", "remote", "list"},
+			},
+			{
+				name: "GitFetchArgs_single_remote_and_branches",
+				got:  jj.GitFetchArgs("origin", false, true, []string{"main", "feat/*"}, []string{"v1.*"}),
+				want: []string{"git", "fetch", "--remote", "origin", "--tracked", "-b", "main", "-b", "feat/*", "-t", "v1.*"},
+			},
+			{
+				name: "GitFetchArgs_all_remotes_overrides_remote",
+				got:  jj.GitFetchArgs("origin", true, false, nil, nil),
+				want: []string{"git", "fetch", "--all-remotes"},
+			},
+			{
+				name: "GitPushArgs_full",
+				got: jj.GitPushArgs(jj.GitPushOpts{
+					Remote:                "upstream",
+					Bookmarks:             []string{"main"},
+					Tags:                  []string{"v1.0"},
+					Revisions:             []string{"@"},
+					Changes:               []string{"@-"},
+					Named:                 []string{"wip=@"},
+					PushOptions:           []string{"ci.skip"},
+					All:                   true,
+					Tracked:               true,
+					Deleted:               true,
+					AllowEmptyDescription: true,
+					AllowPrivate:          true,
+					AllowConflicts:        true,
+					DryRun:                true,
+				}),
+				want: []string{
+					"git", "push",
+					"--remote", "upstream",
+					"--bookmark", "main",
+					"--tag", "v1.0",
+					"--all",
+					"--tracked",
+					"--deleted",
+					"--allow-empty-description",
+					"--allow-private",
+					"--allow-conflicts",
+					"-r", "@",
+					"-c", "@-",
+					"--named", "wip=@",
+					"-o", "ci.skip",
+					"--dry-run",
+				},
+			},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				if !reflect.DeepEqual(tc.got, tc.want) {
 					t.Fatalf("%s = %#v, want %#v", tc.name, tc.got, tc.want)
+				}
+				for _, arg := range tc.got {
+					if arg == "--allow-new" {
+						t.Fatalf("%s emitted deprecated --allow-new flag: %#v", tc.name, tc.got)
+					}
 				}
 			})
 		}

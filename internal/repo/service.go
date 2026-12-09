@@ -686,6 +686,24 @@ func (l *loggingRunner) Stream(ctx context.Context, fn jj.StreamFunc, args ...st
 	return res, err
 }
 
+var _ jj.StreamWriter = (*loggingRunner)(nil)
+
+func (l *loggingRunner) WriteStream(ctx context.Context, onStderr jj.StreamFunc, stdin []byte, hasStdin bool, extraEnv []string, args ...string) (jj.Result, error) {
+	start := time.Now()
+	if sw, ok := l.inner.(jj.StreamWriter); ok {
+		res, err := sw.WriteStream(ctx, onStderr, stdin, hasStdin, extraEnv, args...)
+		l.record(start, res, err, true, args)
+		return res, err
+	}
+	res, err := l.WriteEnv(ctx, stdin, hasStdin, extraEnv, args...)
+	if onStderr != nil && len(res.Stderr) > 0 {
+		for _, line := range bytes.Split(res.Stderr, []byte("\n")) {
+			_ = onStderr(bytes.TrimSuffix(line, []byte("\r")))
+		}
+	}
+	return res, err
+}
+
 func (l *loggingRunner) record(start time.Time, res jj.Result, err error, isWrite bool, args []string) {
 	code := 0
 	stderr := string(res.Stderr)

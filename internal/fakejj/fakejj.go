@@ -40,16 +40,20 @@ type Runner struct {
 	OnWriteStdin func(ctx context.Context, stdin []byte, args ...string) (jj.Result, error)
 	// OnStream handles Stream calls when no queued Stream result is available.
 	OnStream func(ctx context.Context, fn jj.StreamFunc, args ...string) (jj.Result, error)
+	// OnWriteStream handles WriteStream calls when no queued WriteStream result is available.
+	OnWriteStream func(ctx context.Context, onStderr jj.StreamFunc, stdin []byte, hasStdin bool, extraEnv []string, args ...string) (jj.Result, error)
 
-	readQueue       []ScriptedResult
-	writeQueue      []ScriptedResult
-	writeStdinQueue []ScriptedResult
-	streamQueue     []ScriptedResult
+	readQueue        []ScriptedResult
+	writeQueue       []ScriptedResult
+	writeStdinQueue  []ScriptedResult
+	streamQueue      []ScriptedResult
+	writeStreamQueue []ScriptedResult
 }
 
 var (
-	_ jj.Runner      = (*Runner)(nil)
-	_ jj.StdinWriter = (*Runner)(nil)
+	_ jj.Runner       = (*Runner)(nil)
+	_ jj.StdinWriter  = (*Runner)(nil)
+	_ jj.StreamWriter = (*Runner)(nil)
 )
 
 // IsReadOnlyAtOp reports whether ReadOnlyAtOp is enabled on this fake runner.
@@ -258,6 +262,147 @@ func (r *Runner) WriteEnv(ctx context.Context, stdin []byte, hasStdin bool, extr
 		return r.WriteStdin(ctx, stdin, args...)
 	}
 	return r.Write(ctx, args...)
+}
+
+// QueueWriteStream enqueues a scripted response for the next WriteStream call.
+// Result.Stderr is split on \r and \n into chunks delivered incrementally to onStderr.
+func (r *Runner) QueueWriteStream(res jj.Result, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.writeStreamQueue = append(r.writeStreamQueue, ScriptedResult{Result: res, Err: err})
+}
+
+// WriteStream records args/stdin, enforces ReadOnlyAtOp / --at-op guards, streams
+// Result.Stderr split on \r and \n to onStderr, and returns the scripted/handler result.
+func (r *Runner) WriteStream(ctx context.Context, onStderr jj.StreamFunc, stdin []byte, hasStdin bool, extraEnv []string, args ...string) (jj.Result, error) {
+	_ = extraEnv
+	if r == nil {
+		return jj.Result{}, errors.New("fakejj: nil Runner")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var stdinCopy []byte
+	if hasStdin {
+		stdinCopy = bytes.Clone(stdin)
+		if stdinCopy == nil {
+			stdinCopy = []byte{}
+		}
+	}
+
+	r.mu.Lock()
+	r.Calls = append(r.Calls, copyArgs(args))
+	r.CallStdins = append(r.CallStdins, stdinCopy)
+	readOnly := r.ReadOnlyAtOp
+	var scripted *ScriptedResult
+	if !readOnly && !hasAtOpFlag(args) {
+		if len(r.writeStreamQueue) > 0 {
+			s := r.writeStreamQueue[0]
+			r.writeStreamQueue = r.writeStreamQueue[1:]
+			scripted = &s
+		} else if hasStdin && len(r.writeStdinQueue) > 0 && r.OnWriteStream == nil {
+			s := r.writeStdinQueue[0]
+			r.writeStdinQueue = r.writeStdinQueue[1:]
+			scripted = &s
+		} else if !hasStdin && len(r.writeQueue) > 0 && r.OnWriteStream == nil {
+			s := r.writeQueue[0]
+			r.writeQueue = r.writeQueue[1:]
+			scripted = &s
+		}
+	}
+	streamHandler := r.OnWriteStream
+	stdinHandler := r.OnWriteStdin
+	writeHandler := r.OnWrite
+	r.mu.Unlock()
+
+	if readOnly || hasAtOpFlag(args) {
+		return jj.Result{}, &jj.CLIError{
+			Kind:     jj.ErrReadOnlyAtOp,
+			Args:     copyArgs(args),
+			ExitCode: -1,
+			Stderr:   "write operations are disabled in read-only --at-op mode",
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return jj.Result{}, err
+	}
+
+	emitResultStderr := func(res jj.Result) error {
+		if onStderr == nil || len(res.Stderr) == 0 {
+			return nil
+		}
+		for _, line := range splitProgressLines(res.Stderr) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := onStderr(bytes.Clone(line)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	if scripted != nil {
+		if err := emitResultStderr(scripted.Result); err != nil {
+			return scripted.Result, err
+		}
+		if err := ctx.Err(); err != nil {
+			return scripted.Result, err
+		}
+		return scripted.Result, scripted.Err
+	}
+	if streamHandler != nil {
+		return streamHandler(ctx, onStderr, bytes.Clone(stdin), hasStdin, copyArgs(extraEnv), args...)
+	}
+	if hasStdin && stdinHandler != nil {
+		res, err := stdinHandler(ctx, bytes.Clone(stdin), args...)
+		if emitErr := emitResultStderr(res); emitErr != nil && err == nil {
+			return res, emitErr
+		}
+		return res, err
+	}
+	if writeHandler != nil {
+		res, err := writeHandler(ctx, args...)
+		if emitErr := emitResultStderr(res); emitErr != nil && err == nil {
+			return res, emitErr
+		}
+		return res, err
+	}
+	return jj.Result{}, fmt.Errorf("fakejj: unscripted WriteStream(%v)", args)
+}
+
+func splitProgressLines(data []byte) [][]byte {
+	if len(data) == 0 {
+		return nil
+	}
+	var (
+		lines     [][]byte
+		pending   []byte
+		lastWasCR bool
+	)
+	for _, b := range data {
+		switch b {
+		case '\r':
+			lines = append(lines, append([]byte(nil), pending...))
+			pending = pending[:0]
+			lastWasCR = true
+		case '\n':
+			if lastWasCR {
+				lastWasCR = false
+				continue
+			}
+			lines = append(lines, append([]byte(nil), pending...))
+			pending = pending[:0]
+		default:
+			lastWasCR = false
+			pending = append(pending, b)
+		}
+	}
+	if len(pending) > 0 {
+		lines = append(lines, append([]byte(nil), pending...))
+	}
+	return lines
 }
 
 // Stream records args and streams lines from the next queued Stream result or invokes OnStream.

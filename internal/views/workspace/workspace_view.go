@@ -37,6 +37,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/views/mergeeditor"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/msgeditor"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/rebase"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/remotes"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/toast"
 )
 
@@ -99,6 +100,7 @@ type Model struct {
 	DescribeState   *describe.State
 	DivergenceState *divergence.State
 	RebaseState     *rebase.State
+	RemotesState    *remotes.State
 	DiffState       *diffview.State
 	HunkPicker      *hunkpicker.State
 	MsgEditor       *msgeditor.State
@@ -114,6 +116,7 @@ type Model struct {
 	pendingWCSelect  bool
 	divOpenSeq       uint64
 	bmSeq            uint64
+	remotesOpenSeq   uint64
 	rebasePreviewSeq atomic.Uint64
 
 	immEditDialogOpen   *ui.Signal[bool]
@@ -247,6 +250,54 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 	m.RebaseState = rebase.NewState()
 	m.RebaseState.OnRequestPreview = m.requestRebasePreview
 	m.RebaseState.OnConfirm = m.ExecuteRebase
+	m.RemotesState = remotes.NewState()
+	m.RemotesState.OnRunFetch = func(args []string, onLine func(string), onDone func(repo.WriteResult)) func() {
+		return m.runRemoteWrite("Git fetch", args, onLine, func(res repo.WriteResult) {
+			if onDone != nil {
+				onDone(res)
+			}
+			if res.Err == nil {
+				if m.Toasts != nil {
+					m.Toasts.Push("Fetch complete", toast.SeverityInfo, "", nil)
+				}
+				m.Refresh()
+			}
+		})
+	}
+	m.RemotesState.OnRunPushDryRun = func(opts jj.GitPushOpts, onDone func(repo.WriteResult)) func() {
+		return m.runRemoteWrite("Git push (dry-run)", jj.GitPushArgs(opts), nil, onDone)
+	}
+	m.RemotesState.OnRunPush = func(opts jj.GitPushOpts, onLine func(string), onDone func(repo.WriteResult)) func() {
+		return m.runRemoteWrite("Git push", jj.GitPushArgs(opts), onLine, func(res repo.WriteResult) {
+			if onDone != nil {
+				onDone(res)
+			}
+			if res.Err == nil {
+				if m.Toasts != nil {
+					m.Toasts.Push("Push complete", toast.SeverityInfo, "", nil)
+				}
+				m.Refresh()
+			}
+		})
+	}
+	m.RemotesState.OnDescribeCommit = func(commitID string) {
+		m.RemotesState.Open.Set(false)
+		m.selectCommitByPrefix(commitID)
+		if m.DescribeState != nil && m.DescribeState.InputEl.Valid() {
+			m.DescribeState.InputEl.Focus()
+		}
+	}
+	m.RemotesState.OnSelectCommit = func(commitID string) {
+		m.RemotesState.Open.Set(false)
+		m.selectCommitByPrefix(commitID)
+	}
+	m.RemotesState.OnMoveBookmark = func(name, targetRev string) {
+		m.RemotesState.Open.Set(false)
+		m.SetBookmark(name, targetRev)
+	}
+	m.RemotesState.OnRefreshRemotes = func() {
+		m.reloadRemotesAndBookmarks()
+	}
 	m.BookmarksState = bookmarks.NewState(m.SelectedCommitID, m.ShowGitRemote)
 	m.BookmarksState.OnCreate = func(name, rev string) {
 		m.CreateBookmark(name, rev)
@@ -516,6 +567,16 @@ func (m *Model) View() {
 			})
 
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Button("Fetch").Style(s.Padding(3, 8), s.FontSize(12)).
+					Disabled(m.isReadOnlyAtOp).
+					OnClick(func() {
+						m.OpenFetch()
+					})
+				ui.Button("Push").Style(s.Padding(3, 8), s.FontSize(12)).
+					Disabled(m.isReadOnlyAtOp).
+					OnClick(func() {
+						m.OpenPush()
+					})
 				ui.Button("Undo").Style(s.Padding(3, 8), s.FontSize(12)).OnClick(func() {
 					m.Undo()
 				})
@@ -637,6 +698,7 @@ func (m *Model) View() {
 	hunkpicker.View(m.HunkPicker)
 	msgeditor.View(m.MsgEditor)
 	mergeeditor.View(m.MergeEditor)
+	remotes.View(m.RemotesState)
 	command.Palette(m.Palette, m.paletteItems, m.runCommand)
 	ui.AlertDialog(m.immEditDialogOpen, "Revision is immutable", m.immEditDialogMsg,
 		ui.AlertButton{Label: "Cancel"},
@@ -1713,6 +1775,126 @@ func (m *Model) OpenRebase(commitIDs []string) {
 	m.requestRebasePreview(jj.RebaseRevision, commitIDs)
 }
 
+func (m *Model) isReadOnlyAtOp() bool {
+	return m.svc != nil && m.svc.ReadOnlyAtOp()
+}
+
+// OpenFetch loads configured remotes/bookmarks and opens the Remotes modal in Fetch mode.
+func (m *Model) OpenFetch() {
+	m.openRemotes(remotes.ModeFetch)
+}
+
+// OpenPush loads configured remotes/bookmarks and opens the Remotes modal in Push mode.
+func (m *Model) OpenPush() {
+	m.openRemotes(remotes.ModePush)
+}
+
+func (m *Model) openRemotes(mode int) {
+	if m.svc == nil || m.RemotesState == nil {
+		return
+	}
+	if m.isReadOnlyAtOp() {
+		if m.Toasts != nil {
+			m.Toasts.Push("Fetch/Push disabled in read-only --at-op mode", toast.SeverityWarn, "", nil)
+		}
+		return
+	}
+	var bms []jj.BookmarkRef
+	if m.BookmarksState != nil {
+		bms = m.BookmarksState.Bookmarks.Peek()
+	}
+	curRemotes := m.RemotesState.Remotes.Peek()
+	if mode == remotes.ModePush {
+		m.RemotesState.OpenForPush(curRemotes, bms)
+	} else {
+		m.RemotesState.OpenForFetch(curRemotes, bms)
+	}
+	m.reloadRemotesAndBookmarks()
+}
+
+func (m *Model) reloadRemotesAndBookmarks() {
+	if m.svc == nil || m.RemotesState == nil {
+		return
+	}
+	m.remotesOpenSeq++
+	seq := m.remotesOpenSeq
+	m.RemotesState.LoadingRemotes.Set(true)
+	m.svc.ListRemotes(func(rems []jj.GitRemote, err error) {
+		m.dispatch(func() {
+			if m.remotesOpenSeq != seq || m.RemotesState == nil {
+				return
+			}
+			m.RemotesState.LoadingRemotes.Set(false)
+			if err != nil {
+				m.RemotesState.ErrMsg.Set(err.Error())
+				return
+			}
+			m.RemotesState.SetRemotes(rems)
+		})
+	})
+	m.svc.ListBookmarks(func(bms []jj.BookmarkRef, err error) {
+		m.dispatch(func() {
+			if err != nil {
+				return
+			}
+			if m.BookmarksState != nil {
+				m.BookmarksState.SetBookmarks(bms, nil)
+			}
+			if m.remotesOpenSeq == seq && m.RemotesState != nil {
+				m.RemotesState.SetBookmarks(bms)
+			}
+		})
+	})
+}
+
+func (m *Model) runRemoteWrite(label string, args []string, onLine func(string), onDone func(repo.WriteResult)) func() {
+	if m.svc == nil {
+		return func() {}
+	}
+	baseCtx := m.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	opCtx, cancel := context.WithCancel(baseCtx)
+	op := repo.WriteOp{
+		Label:    label,
+		Args:     args,
+		Undoable: true,
+	}
+	if onLine != nil {
+		op.OnStderr = func(line string) {
+			m.dispatch(func() {
+				onLine(line)
+			})
+		}
+	}
+	ch := m.svc.Submit(opCtx, op)
+	go func() {
+		res := <-ch
+		m.dispatch(func() {
+			cancel()
+			if onDone != nil {
+				onDone(res)
+			}
+		})
+	}()
+	return cancel
+}
+
+func (m *Model) selectCommitByPrefix(prefix string) {
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" {
+		return
+	}
+	for _, row := range m.RawRows.Peek() {
+		if row.CommitID == prefix || strings.HasPrefix(row.CommitID, prefix) {
+			m.SelectedCommitID.Set(row.CommitID)
+			return
+		}
+	}
+	m.SelectedCommitID.Set(prefix)
+}
+
 func (m *Model) requestRebasePreview(mode jj.RebaseMode, sources []string) {
 	if m.svc == nil || m.RebaseState == nil || len(sources) == 0 {
 		return
@@ -2079,6 +2261,9 @@ func (m *Model) Close() {
 	if m.MergeEditor != nil {
 		m.MergeEditor.Close()
 	}
+	if m.RemotesState != nil {
+		m.RemotesState.Close()
+	}
 	if m.Toasts != nil {
 		m.Toasts.Close()
 	}
@@ -2258,6 +2443,8 @@ func (m *Model) paletteItems() []command.Item {
 		{ID: "restore-interactive", Title: "Restore Revision Interactively…", Keywords: "restore revert interactive tool", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable || len(b.Details.Parents) == 0},
 		{ID: "diffedit", Title: "Diff Edit Revision…", Keywords: "diffedit touch up hunk", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable},
 		{ID: "resolve", Title: "Resolve Conflicts…", Keywords: "conflict merge resolve", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable || !b.Details.Conflict},
+		{ID: "git-fetch", Title: "Git Fetch from Remote…", Keywords: "fetch remote pull sync", Disabled: m.isReadOnlyAtOp()},
+		{ID: "git-push", Title: "Git Push to Remote…", Keywords: "push remote publish bookmark", Disabled: m.isReadOnlyAtOp()},
 		{ID: "update-stale", Title: "Update Stale Working Copy", Keywords: "workspace stale recover", Disabled: m.StaleWarning.Get() == ""},
 		{ID: "open-repo", Title: "Open Repository…", Keywords: "workspace switch window", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyO}, Disabled: m.OnOpenRepoDialog == nil},
 	}
@@ -2361,6 +2548,10 @@ func (m *Model) runCommand(id string) {
 		if row, ok := m.selectedLogRow(); ok {
 			m.ResolveConflictsForRow(row)
 		}
+	case "git-fetch":
+		m.OpenFetch()
+	case "git-push":
+		m.OpenPush()
 	case "update-stale":
 		m.UpdateStaleWorkingCopy()
 	case "open-repo":

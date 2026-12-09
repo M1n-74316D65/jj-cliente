@@ -430,3 +430,111 @@ func BookmarkTrackArgs(targets ...string) []string {
 func BookmarkUntrackArgs(targets ...string) []string {
 	return append([]string{"bookmark", "untrack", "--"}, targets...)
 }
+
+// GitRemoteListArgs builds `jj git remote list`.
+func GitRemoteListArgs() []string {
+	return []string{"git", "remote", "list"}
+}
+
+// GitFetchArgs builds `jj git fetch [--all-remotes | --remote <remote>] [--tracked] [-b <branch>...] [-t <tag>...]`.
+func GitFetchArgs(remote string, allRemotes, tracked bool, branches, tags []string) []string {
+	args := []string{"git", "fetch"}
+	if allRemotes {
+		args = append(args, "--all-remotes")
+	} else if r := strings.TrimSpace(remote); r != "" {
+		args = append(args, "--remote", r)
+	}
+	if tracked {
+		args = append(args, "--tracked")
+	}
+	for _, b := range branches {
+		if b = strings.TrimSpace(b); b != "" {
+			args = append(args, "-b", b)
+		}
+	}
+	for _, t := range tags {
+		if t = strings.TrimSpace(t); t != "" {
+			args = append(args, "-t", t)
+		}
+	}
+	return args
+}
+
+// GitPushOpts configures `jj git push`. Note jj 0.48+ auto-tracks new `-b`/`--all`
+// bookmarks without `--allow-new`.
+type GitPushOpts struct {
+	Remote                string
+	Bookmarks             []string
+	Tags                  []string
+	Revisions             []string
+	Changes               []string
+	Named                 []string
+	PushOptions           []string
+	All                   bool
+	Tracked               bool
+	Deleted               bool
+	AllowEmptyDescription bool
+	AllowPrivate          bool
+	AllowConflicts        bool
+	DryRun                bool
+}
+
+// GitPushArgs builds `jj git push` from opts without emitting unsupported `--allow-new`.
+func GitPushArgs(opts GitPushOpts) []string {
+	args := []string{"git", "push"}
+	if r := strings.TrimSpace(opts.Remote); r != "" {
+		args = append(args, "--remote", r)
+	}
+	for _, b := range opts.Bookmarks {
+		if b = strings.TrimSpace(b); b != "" {
+			args = append(args, "--bookmark", b)
+		}
+	}
+	for _, t := range opts.Tags {
+		if t = strings.TrimSpace(t); t != "" {
+			args = append(args, "--tag", t)
+		}
+	}
+	if opts.All {
+		args = append(args, "--all")
+	}
+	if opts.Tracked {
+		args = append(args, "--tracked")
+	}
+	if opts.Deleted {
+		args = append(args, "--deleted")
+	}
+	if opts.AllowEmptyDescription {
+		args = append(args, "--allow-empty-description")
+	}
+	if opts.AllowPrivate {
+		args = append(args, "--allow-private")
+	}
+	if opts.AllowConflicts {
+		args = append(args, "--allow-conflicts")
+	}
+	for _, rev := range opts.Revisions {
+		if rev = strings.TrimSpace(rev); rev != "" {
+			args = append(args, "-r", rev)
+		}
+	}
+	for _, ch := range opts.Changes {
+		if ch = strings.TrimSpace(ch); ch != "" {
+			args = append(args, "-c", ch)
+		}
+	}
+	for _, n := range opts.Named {
+		if n = strings.TrimSpace(n); n != "" {
+			args = append(args, "--named", n)
+		}
+	}
+	for _, opt := range opts.PushOptions {
+		if opt = strings.TrimSpace(opt); opt != "" {
+			args = append(args, "-o", opt)
+		}
+	}
+	if opts.DryRun {
+		args = append(args, "--dry-run")
+	}
+	return args
+}

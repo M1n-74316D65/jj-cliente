@@ -315,3 +315,69 @@ func TestWriteQueue_SnapshotCoalescingAndCloseCancel(t *testing.T) {
 		t.Fatalf("possible goroutine leak: before=%d after=%d", baseGoroutines, runtime.NumGoroutine())
 	})
 }
+
+func TestWriteQueue_OnStderrStreamingAndListRemotes(t *testing.T) {
+	fk := &fakejj.Runner{
+		OnRead: func(_ context.Context, args ...string) (jj.Result, error) {
+			if len(args) >= 3 && args[0] == "git" && args[1] == "remote" && args[2] == "list" {
+				return jj.Result{Stdout: []byte("origin https://example.com/repo.git\n")}, nil
+			}
+			return jj.Result{Stdout: []byte("op-1\n")}, nil
+		},
+	}
+	fk.QueueWriteStream(jj.Result{
+		Stderr: []byte("Counting objects: 50%\rCounting objects: 100%\r\nDone.\n"),
+	}, nil)
+
+	svc := repo.NewService(repo.ServiceOptions{
+		Version: jj.Version{Major: 0, Minor: 48},
+		Runner:  fk,
+	})
+	defer svc.Close()
+
+	var (
+		mu    sync.Mutex
+		lines []string
+	)
+	res := <-svc.Submit(t.Context(), repo.WriteOp{
+		Label: "Git push",
+		Args:  jj.GitPushArgs(jj.GitPushOpts{Remote: "origin", Bookmarks: []string{"main"}}),
+		OnStderr: func(line string) {
+			mu.Lock()
+			lines = append(lines, line)
+			mu.Unlock()
+		},
+	})
+	if res.Err != nil {
+		t.Fatalf("streaming write failed: %v", res.Err)
+	}
+
+	mu.Lock()
+	gotLines := append([]string(nil), lines...)
+	mu.Unlock()
+	wantLines := []string{"Counting objects: 50%", "Counting objects: 100%", "Done."}
+	if !reflect.DeepEqual(gotLines, wantLines) {
+		t.Fatalf("OnStderr lines = %#v, want %#v", gotLines, wantLines)
+	}
+
+	remCh := make(chan []jj.GitRemote, 1)
+	errCh := make(chan error, 1)
+	svc.ListRemotes(func(remotes []jj.GitRemote, err error) {
+		if err != nil {
+			errCh <- err
+			return
+		}
+		remCh <- remotes
+	})
+	select {
+	case err := <-errCh:
+		t.Fatalf("ListRemotes error: %v", err)
+	case remotes := <-remCh:
+		want := []jj.GitRemote{{Name: "origin", URL: "https://example.com/repo.git"}}
+		if !reflect.DeepEqual(remotes, want) {
+			t.Fatalf("ListRemotes = %#v, want %#v", remotes, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ListRemotes timed out")
+	}
+}
