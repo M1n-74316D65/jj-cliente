@@ -1,0 +1,763 @@
+// Package workspace composes the M1 read-only repository window: top toolbar,
+// status/warning banners, Split(LogView | DetailsView + DiffView), Command Log
+// drawer, Command Palette (Cmd+K), and focus-safe window shortcuts.
+package workspace
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/command"
+	"github.com/egoist/mygo/ui/editor"
+
+	"github.com/M1n-74316D65/jj-cliente/internal/app"
+	"github.com/M1n-74316D65/jj-cliente/internal/graph"
+	"github.com/M1n-74316D65/jj-cliente/internal/jj"
+	"github.com/M1n-74316D65/jj-cliente/internal/repo"
+	"github.com/M1n-74316D65/jj-cliente/internal/theme"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/cmdlog"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/details"
+	diffview "github.com/M1n-74316D65/jj-cliente/internal/views/diff"
+	logview "github.com/M1n-74316D65/jj-cliente/internal/views/log"
+)
+
+const (
+	defaultLogLimit = 500
+	logPageStep     = 500
+)
+
+// Model coordinates all reactive UI state for one open repository window.
+type Model struct {
+	svc   *repo.Service
+	prefs *app.AppPrefs
+
+	Post func(fn func())
+
+	Rows      *ui.Signal[[]logview.LogItem]
+	RawRows   *ui.Signal[[]jj.LogRow]
+	GraphLay  graph.Layout
+	LogLimit  *ui.Signal[int]
+	HasMore   bool
+
+	SelectedCommitID *ui.Signal[string]
+	SelectedSet      *ui.Set[string]
+	RevsetDraft      *ui.Signal[string]
+	ActiveRevset     *ui.Signal[string]
+	RevsetError      *ui.Signal[string]
+	LoadingLog       *ui.Signal[bool]
+
+	Revision        *ui.Signal[*repo.RevisionBundle]
+	RevisionVersion *ui.Signal[int]
+	LoadingRev      *ui.Signal[bool]
+	RevError        *ui.Signal[string]
+	SelectedFile    *ui.Signal[string]
+	ForceLoadPath   *ui.Signal[string]
+	DiffLayout      *ui.Signal[editor.DiffLayout]
+
+	CompareFrom  *ui.Signal[string]
+	CompareTo    *ui.Signal[string]
+	CompareFiles *ui.Signal[[]repo.FileDiff]
+
+	CmdLogOpen *ui.Signal[bool]
+	CmdEntries *ui.Signal[[]repo.CommandEntry]
+
+	StaleWarning    *ui.Signal[string]
+	WatchWarning    *ui.Signal[string]
+	SnapshotWarning *ui.Signal[string]
+	ShowGitRemote   *ui.Signal[bool]
+	ShowRawGraph    *ui.Signal[bool]
+	SplitWidth      *ui.Signal[float32]
+
+	Palette *command.State
+
+	LogState  *logview.State
+	DiffState *diffview.State
+
+	OnOpenRepoDialog func()
+	OnCopyOverride   func(string)
+
+	lastStatusCtx *ui.Context
+	activated     *ui.Signal[string]
+}
+
+// NewModel creates a Workspace Model bound to svc and prefs.
+func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model {
+	if prefs == nil {
+		prefs = app.NewAppPrefs(app.NewMemoryPrefsStore())
+	}
+
+	diffLay := editor.DiffUnified
+	if prefs.DiffLayout() == "split" {
+		diffLay = editor.DiffSplit
+	}
+
+	pal := command.NewState()
+	pal.Label = "Command Palette"
+	pal.Placeholder = "Type a command or revset preset…"
+	pal.EmptyText = "No matching commands"
+
+	m := &Model{
+		svc:              svc,
+		prefs:            prefs,
+		Rows:             ui.NewSignalFunc([]logview.LogItem(nil), nil),
+		RawRows:          ui.NewSignalFunc([]jj.LogRow(nil), nil),
+		LogLimit:         ui.NewSignal(defaultLogLimit),
+		HasMore:          true,
+		SelectedCommitID: ui.NewSignal(""),
+		SelectedSet:      ui.NewSet[string](),
+		RevsetDraft:      ui.NewSignal("default"),
+		ActiveRevset:     ui.NewSignal("default"),
+		RevsetError:      ui.NewSignal(""),
+		LoadingLog:       ui.NewSignal(false),
+		Revision:         ui.NewSignalFunc[*repo.RevisionBundle](nil, nil),
+		RevisionVersion:  ui.NewSignal(0),
+		LoadingRev:       ui.NewSignal(false),
+		RevError:         ui.NewSignal(""),
+		SelectedFile:     ui.NewSignal(""),
+		ForceLoadPath:    ui.NewSignal(""),
+		DiffLayout:       ui.NewSignal(diffLay),
+		CompareFrom:      ui.NewSignal(""),
+		CompareTo:        ui.NewSignal(""),
+		CompareFiles:     ui.NewSignalFunc([]repo.FileDiff(nil), nil),
+		CmdLogOpen:       ui.NewSignal(false),
+		CmdEntries:       ui.NewSignalFunc([]repo.CommandEntry(nil), nil),
+		StaleWarning:     ui.NewSignal(""),
+		WatchWarning:     ui.NewSignal(""),
+		SnapshotWarning:  ui.NewSignal(""),
+		ShowGitRemote:    ui.NewSignal(prefs.ShowGitRemote()),
+		ShowRawGraph:     ui.NewSignal(prefs.ShowRawGraph()),
+		SplitWidth:       ui.NewSignal(prefs.SplitWidth()),
+		Palette:          pal,
+		OnOpenRepoDialog: onOpenRepo,
+		activated:        ui.NewSignal(""),
+	}
+
+	m.LogState = &logview.State{
+		Items:            m.Rows,
+		SelectedCommitID: m.SelectedCommitID,
+		SelectedSet:      m.SelectedSet,
+		RevsetDraft:      m.RevsetDraft,
+		ActiveRevset:     m.ActiveRevset,
+		RevsetError:      m.RevsetError,
+		Loading:          m.LoadingLog,
+		OnApplyRevset: func(rev string) {
+			m.ApplyRevset(rev)
+		},
+		OnLoadMore: func(last int) {
+			m.LoadMore(last)
+		},
+		OnActivateRow: func(it logview.LogItem) {
+			m.activated.Set(it.Key())
+			m.SelectedCommitID.Set(it.Key())
+			m.loadRevision(it.Key())
+		},
+		OnCopyText: m.copyText,
+		OnCompareWithWC: func(commitID string) {
+			m.CompareWithWorkingCopy(commitID)
+		},
+		OnShowAncestors: func(commitID string) {
+			rev := "::" + commitID
+			m.RevsetDraft.Set(rev)
+			m.ApplyRevset(rev)
+		},
+	}
+
+	m.DiffState = &diffview.State{
+		Revision:        m.Revision,
+		CompareFrom:     m.CompareFrom,
+		CompareTo:       m.CompareTo,
+		CompareFiles:    m.CompareFiles,
+		SelectedFile:    m.SelectedFile,
+		Layout:          m.DiffLayout,
+		RevisionVersion: m.RevisionVersion,
+		ForceLoadPath:   m.ForceLoadPath,
+		OnToggleLayout: func() {
+			m.ToggleDiffLayout()
+		},
+		OnClearCompare: func() {
+			m.ClearCompare()
+		},
+	}
+
+	if svc != nil {
+		svc.CommandLog().SetOnUpdate(func() {
+			entries := svc.CommandLog().Entries()
+			m.dispatch(func() {
+				m.CmdEntries.Set(entries)
+			})
+		})
+	}
+
+	return m
+}
+
+// View renders the complete repository window and attaches reactive watches,
+// shortcuts, command palette, and cleanup hooks.
+func (m *Model) View() {
+	c := ui.Current()
+	m.lastStatusCtx = c
+	if m.Post == nil {
+		m.Post = c.Post
+	}
+
+	m.Refresh()
+
+	ui.Watch(m.SelectedCommitID.Get, func(cid, prev string) {
+		if cid == "" || cid == prev {
+			return
+		}
+		m.loadRevision(cid)
+	})
+
+	ui.Watch(m.SplitWidth.Get, func(w, prev float32) {
+		if w != prev && w >= 200 && m.prefs != nil {
+			_ = m.prefs.SetSplitWidth(w)
+		}
+	})
+
+	// Only modified shortcuts are registered window-globally (single-key navigation lives on revList.OnKey).
+	ui.Shortcut(ui.Cmd, ui.KeyK, func() {
+		m.Palette.Open.Set(true)
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyR, func() {
+		m.Refresh()
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyL, func() {
+		m.ToggleCmdLog()
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyF, func() {
+		if m.LogState.RevsetInputEl.Valid() {
+			m.LogState.RevsetInputEl.Focus()
+		}
+	})
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyD, func() {
+		m.ToggleDiffLayout()
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyO, func() {
+		if m.OnOpenRepoDialog != nil {
+			m.OnOpenRepoDialog()
+		}
+	})
+
+	ui.OnCleanup(func() {
+		m.Close()
+	})
+
+	layout := m.svc.Layout()
+	repoTitle := filepath.Base(layout.WorkspaceRoot)
+	if repoTitle == "" || repoTitle == "." {
+		repoTitle = layout.WorkspaceRoot
+	}
+
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		// Top Toolbar.
+		ui.Row().Style(theme.ToolbarStyle, s.Width(s.Fill), s.Justify(s.SpaceBetween)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(repoTitle).Style(s.FontSize(14), s.FontWeight(s.Bold))
+				if layout.IsSecondary {
+					ui.Text("secondary workspace").Style(theme.Pill(theme.BadgeWorkspaceBG, theme.BadgeWorkspaceText))
+				}
+				if layout.Colocated {
+					ui.Text("colocated git").Style(theme.Pill(theme.BadgeTagBG, theme.BadgeTagText))
+				}
+				ui.Show(m.LoadingLog.Get, func() {
+					ui.Text("Refreshing…").Style(theme.MutedSmall)
+				})
+			})
+
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Button("Refresh").Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
+					m.Refresh()
+				})
+				ui.Button(func() string {
+					if m.CmdLogOpen.Get() {
+						return "Hide Command Log"
+					}
+					return fmt.Sprintf("Command Log (%d)", len(m.CmdEntries.Get()))
+				}).Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
+					m.ToggleCmdLog()
+				})
+				ui.Button("Palette").Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
+					m.Palette.Open.Set(true)
+				})
+				if m.OnOpenRepoDialog != nil {
+					ui.Button("Open…").Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
+						m.OnOpenRepoDialog()
+					})
+				}
+			})
+		})
+
+		// Non-fatal / persistent operational warning banners.
+		ui.Show(func() bool { return m.StaleWarning.Get() != "" }, func() {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(6, 12),
+				s.Gap(8),
+				s.Align(s.Center),
+				s.Background(theme.WarnBannerBG),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(theme.WarnBannerBorder),
+			).Children(func() {
+				ui.Text("Working copy is stale — automatic snapshots paused.").Style(s.TextColor(s.Palette.Warning), s.FontSize(12), s.FontWeight(s.Semibold))
+				ui.Text(m.StaleWarning).Style(theme.MutedSmall, s.Grow(1), s.Width(s.Fill), s.Ellipsis("…"))
+			})
+		})
+
+		ui.Show(func() bool { return m.WatchWarning.Get() != "" }, func() {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(6, 12),
+				s.Gap(8),
+				s.Align(s.Center),
+				s.Background(theme.WarnBannerBG),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(theme.WarnBannerBorder),
+			).Children(func() {
+				ui.Text(m.WatchWarning).Style(s.TextColor(s.Palette.Warning), s.FontSize(12), s.Grow(1), s.Width(s.Fill))
+				ui.Button("Dismiss").Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
+					m.WatchWarning.Set("")
+				})
+			})
+		})
+
+		ui.Show(func() bool { return m.SnapshotWarning.Get() != "" }, func() {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(6, 12),
+				s.Gap(8),
+				s.Align(s.Center),
+				s.Background(theme.WarnBannerBG),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(theme.WarnBannerBorder),
+			).Children(func() {
+				ui.Text(m.SnapshotWarning).Style(s.TextColor(s.Palette.Warning), s.FontSize(12), s.Grow(1), s.Width(s.Fill))
+				ui.Button("Dismiss").Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
+					m.SnapshotWarning.Set("")
+				})
+			})
+		})
+
+		// Primary Split Pane: Log on left, Details + Diff on right.
+		ui.Split(m.SplitWidth, func() {
+			logview.View(m.LogState)
+		}, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				details.View(m.Revision, m.LoadingRev, m.RevError, m.copyText, func(targetID string) {
+					m.SelectedCommitID.Set(targetID)
+				})
+				diffview.View(m.DiffState)
+			})
+		}).Limits(ui.SplitLimits{
+			FirstMin:  280,
+			SecondMin: 320,
+		}).Style(s.Grow(1), s.Width(s.Fill))
+
+		// Bottom Collapsible Command Log Drawer.
+		ui.Show(m.CmdLogOpen.Get, func() {
+			cmdlog.Drawer(m.CmdEntries, m.copyText, func() {
+				if m.svc != nil {
+					m.svc.CommandLog().Clear()
+				}
+			}, func() {
+				m.CmdLogOpen.Set(false)
+			})
+		})
+	})
+
+	command.Palette(m.Palette, m.paletteItems, m.runCommand)
+}
+
+// NotifyStale surfaces an ErrStaleWorkingCopy warning banner inside the workspace view.
+func (m *Model) NotifyStale(stale bool, msg string) {
+	m.dispatch(func() {
+		if stale {
+			if strings.TrimSpace(msg) == "" {
+				msg = "Run `jj workspace update-stale` to recover the working copy."
+			}
+			m.StaleWarning.Set(msg)
+		} else {
+			m.StaleWarning.Set("")
+		}
+	})
+}
+
+// NotifyWatchWarning surfaces a watcher degraded banner inside the workspace view.
+func (m *Model) NotifyWatchWarning(msg string) {
+	m.dispatch(func() {
+		m.WatchWarning.Set(msg)
+	})
+}
+
+// NotifySnapshotWarning surfaces a >1 MiB snapshot refusal warning banner.
+func (m *Model) NotifySnapshotWarning(msg string) {
+	m.dispatch(func() {
+		m.SnapshotWarning.Set(msg)
+	})
+}
+
+// NotifyRepoChanged triggers an asynchronous log and selected revision reload.
+func (m *Model) NotifyRepoChanged() {
+	m.dispatch(func() {
+		m.Refresh()
+	})
+}
+
+// ApplyRevset updates the active revset and restarts log streaming.
+func (m *Model) ApplyRevset(rev string) {
+	trimmed := strings.TrimSpace(rev)
+	if trimmed == "" {
+		trimmed = "default"
+	}
+	m.ActiveRevset.Set(trimmed)
+	m.LogLimit.Set(defaultLogLimit)
+	if m.prefs != nil && trimmed != "default" {
+		_ = m.prefs.AddRevsetHistory(trimmed)
+	}
+	m.startLogStream()
+}
+
+// Refresh reloads repo metadata, streamed commits, and the active revision diff.
+func (m *Model) Refresh() {
+	if m.svc == nil {
+		return
+	}
+	go func() {
+		changed, _ := m.svc.RefreshMetadata(context.Background())
+		if changed {
+			m.dispatch(func() {
+				if cid := m.SelectedCommitID.Peek(); cid != "" {
+					m.loadRevision(cid)
+				}
+			})
+		}
+	}()
+	m.startLogStream()
+	if cid := m.SelectedCommitID.Peek(); cid != "" {
+		m.loadRevision(cid)
+	}
+}
+
+// SnapshotOnFocus triggers an explicit snapshot when the window regains focus
+// and the workspace watcher degraded to focus-regained mode.
+func (m *Model) SnapshotOnFocus() {
+	if m.svc == nil || !m.svc.WorkspaceWatchDegraded() || m.svc.IsStale() {
+		return
+	}
+	go func() {
+		if err := m.svc.SnapshotIfClean(context.Background()); err == nil {
+			m.NotifyRepoChanged()
+		}
+	}()
+}
+
+// ActivatedCommit returns the signal holding the most recently activated commit ID.
+func (m *Model) ActivatedCommit() *ui.Signal[string] {
+	return m.activated
+}
+
+// LoadMore widens the log limit when approaching the bottom of the virtual list.
+func (m *Model) LoadMore(last int) {
+	cur := m.LogLimit.Peek()
+	if m.LoadingLog.Peek() || !m.HasMore || len(m.RawRows.Peek()) < cur {
+		return
+	}
+	_ = last
+	m.LogLimit.Set(cur + logPageStep)
+	m.startLogStream()
+}
+
+// ToggleDiffLayout switches between unified and split DiffView modes and persists the choice.
+func (m *Model) ToggleDiffLayout() {
+	if m.DiffLayout.Peek() == editor.DiffSplit {
+		m.DiffLayout.Set(editor.DiffUnified)
+		if m.prefs != nil {
+			_ = m.prefs.SetDiffLayout("unified")
+		}
+	} else {
+		m.DiffLayout.Set(editor.DiffSplit)
+		if m.prefs != nil {
+			_ = m.prefs.SetDiffLayout("split")
+		}
+	}
+}
+
+// ToggleCmdLog shows or hides the Command Log drawer.
+func (m *Model) ToggleCmdLog() {
+	m.CmdLogOpen.Set(!m.CmdLogOpen.Peek())
+}
+
+// ToggleRawGraph toggles overlaying raw jj graph text next to the painted lanes.
+func (m *Model) ToggleRawGraph() {
+	next := !m.ShowRawGraph.Peek()
+	m.ShowRawGraph.Set(next)
+	if m.prefs != nil {
+		_ = m.prefs.SetShowRawGraph(next)
+	}
+	m.rebuildLogItems()
+}
+
+// ToggleGitRemote toggles showing colocated @git remote bookmark pills.
+func (m *Model) ToggleGitRemote() {
+	next := !m.ShowGitRemote.Peek()
+	m.ShowGitRemote.Set(next)
+	if m.prefs != nil {
+		_ = m.prefs.SetShowGitRemote(next)
+	}
+	m.rebuildLogItems()
+}
+
+// CompareWithWorkingCopy diffs commitID against the current working-copy revision (@).
+func (m *Model) CompareWithWorkingCopy(commitID string) {
+	if m.svc == nil || strings.TrimSpace(commitID) == "" {
+		return
+	}
+	m.CompareFrom.Set(commitID)
+	m.CompareTo.Set("@")
+	m.svc.CompareRevisions(commitID, "@", func(_ uint64, files []repo.FileDiff, err error) {
+		m.dispatch(func() {
+			if err != nil {
+				m.RevError.Set(err.Error())
+				return
+			}
+			m.CompareFiles.Set(files)
+			if len(files) > 0 {
+				m.SelectedFile.Set(files[0].DisplayPath())
+			} else {
+				m.SelectedFile.Set("")
+			}
+		})
+	})
+}
+
+// ClearCompare exits compare mode back to single-revision diff inspection.
+func (m *Model) ClearCompare() {
+	m.CompareFrom.Set("")
+	m.CompareTo.Set("")
+	m.CompareFiles.Set(nil)
+	if b := m.Revision.Peek(); b != nil && len(b.Files) > 0 {
+		m.SelectedFile.Set(b.Files[0].DisplayPath())
+	} else {
+		m.SelectedFile.Set("")
+	}
+}
+
+// Close releases background repository services and watchers.
+func (m *Model) Close() {
+	if m.svc != nil {
+		m.svc.Close()
+	}
+}
+
+func (m *Model) startLogStream() {
+	if m.svc == nil {
+		return
+	}
+	revset := m.ActiveRevset.Peek()
+	limit := m.LogLimit.Peek()
+	m.LoadingLog.Set(true)
+
+	m.svc.StreamLog(revset, limit, func(_ uint64, rows []jj.LogRow, lay graph.Layout, final bool, err error) {
+		m.dispatch(func() {
+			if err != nil {
+				// Preserve prior valid rows on revset or command errors!
+				m.RevsetError.Set(err.Error())
+				if final {
+					m.LoadingLog.Set(false)
+				}
+				return
+			}
+			m.RevsetError.Set("")
+			m.RawRows.Set(rows)
+			m.GraphLay = lay
+			m.HasMore = len(rows) >= limit
+			m.Rows.Set(logview.BuildItems(rows, lay, m.ShowGitRemote.Peek(), m.ShowRawGraph.Peek()))
+			if final {
+				m.LoadingLog.Set(false)
+			}
+
+			curSel := m.SelectedCommitID.Peek()
+			selExists := false
+			var wcID string
+			for _, row := range rows {
+				if row.CommitID == curSel && curSel != "" {
+					selExists = true
+				}
+				if row.WC && wcID == "" {
+					wcID = row.CommitID
+				}
+			}
+			if !selExists && len(rows) > 0 {
+				if wcID != "" {
+					m.SelectedCommitID.Set(wcID)
+				} else {
+					m.SelectedCommitID.Set(rows[0].CommitID)
+				}
+			} else if final && len(rows) == 0 {
+				m.SelectedCommitID.Set("")
+				m.Revision.Set(nil)
+				m.RevisionVersion.Update(func(v int) int { return v + 1 })
+			}
+		})
+	})
+}
+
+func (m *Model) loadRevision(commitID string) {
+	if m.svc == nil || commitID == "" {
+		return
+	}
+	m.LoadingRev.Set(true)
+	m.RevError.Set("")
+	m.svc.LoadRevision(commitID, func(_ uint64, bundle repo.RevisionBundle, err error) {
+		m.dispatch(func() {
+			m.LoadingRev.Set(false)
+			if err != nil {
+				m.RevError.Set(err.Error())
+				return
+			}
+			m.RevError.Set("")
+			b := bundle
+			m.Revision.Set(&b)
+			m.ForceLoadPath.Set("")
+			if len(b.Files) > 0 {
+				curFile := m.SelectedFile.Peek()
+				keep := false
+				for _, f := range b.Files {
+					if f.DisplayPath() == curFile {
+						keep = true
+						break
+					}
+				}
+				if !keep {
+					m.SelectedFile.Set(b.Files[0].DisplayPath())
+				}
+			} else {
+				m.SelectedFile.Set("")
+			}
+			m.RevisionVersion.Update(func(v int) int { return v + 1 })
+		})
+	})
+}
+
+func (m *Model) rebuildLogItems() {
+	rows := m.RawRows.Peek()
+	m.Rows.Set(logview.BuildItems(rows, m.GraphLay, m.ShowGitRemote.Peek(), m.ShowRawGraph.Peek()))
+}
+
+func (m *Model) paletteItems() []command.Item {
+	b := m.Revision.Get()
+	hasSel := b != nil
+	isWC := b != nil && b.Details.WC
+
+	layoutLabel := "Switch Diff to Split View"
+	if m.DiffLayout.Get() == editor.DiffSplit {
+		layoutLabel = "Switch Diff to Unified View"
+	}
+	cmdLogLabel := "Show Command Log Drawer"
+	if m.CmdLogOpen.Get() {
+		cmdLogLabel = "Hide Command Log Drawer"
+	}
+	rawLabel := "Show Raw Graph Gutter"
+	if m.ShowRawGraph.Get() {
+		rawLabel = "Hide Raw Graph Gutter"
+	}
+	gitLabel := "Show Colocated @git Bookmarks"
+	if m.ShowGitRemote.Get() {
+		gitLabel = "Hide Colocated @git Bookmarks"
+	}
+
+	items := []command.Item{
+		{ID: "refresh", Title: "Refresh Repository Log", Keywords: "reload sync", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyR}},
+		{ID: "focus-revset", Title: "Focus Revset Filter Bar", Keywords: "search filter revset", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyF}},
+		{ID: "jump-wc", Title: "Jump to Working Copy (@)", Keywords: "working copy current @"},
+		{ID: "toggle-diff", Title: layoutLabel, Keywords: "unified split diff", Shortcut: ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyD}},
+		{ID: "toggle-cmdlog", Title: cmdLogLabel, Keywords: "command log cli", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyL}},
+		{ID: "toggle-raw-graph", Title: rawLabel, Keywords: "graph unicode debug"},
+		{ID: "toggle-git-remote", Title: gitLabel, Keywords: "colocated git bookmark remote"},
+		{ID: "copy-change", Title: "Copy Selected Change ID", Keywords: "clipboard change id", Disabled: !hasSel},
+		{ID: "copy-commit", Title: "Copy Selected Commit ID", Keywords: "clipboard commit sha id", Disabled: !hasSel},
+		{ID: "compare-wc", Title: "Compare Selected Revision with @", Keywords: "diff interdiff compare", Disabled: !hasSel || isWC},
+		{ID: "open-repo", Title: "Open Repository…", Keywords: "workspace switch window", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyO}, Disabled: m.OnOpenRepoDialog == nil},
+	}
+
+	for _, preset := range logview.Presets {
+		items = append(items, command.Item{
+			ID:       "preset:" + preset,
+			Title:    "Revset Preset: " + preset,
+			Keywords: "revset filter " + preset,
+		})
+	}
+	return items
+}
+
+func (m *Model) runCommand(id string) {
+	if preset, ok := strings.CutPrefix(id, "preset:"); ok {
+		m.RevsetDraft.Set(preset)
+		m.ApplyRevset(preset)
+		return
+	}
+	switch id {
+	case "refresh":
+		m.Refresh()
+	case "focus-revset":
+		if m.LogState.RevsetInputEl.Valid() {
+			m.LogState.RevsetInputEl.Focus()
+		}
+	case "jump-wc":
+		for _, it := range m.Rows.Peek() {
+			if it.Row.WC {
+				m.SelectedCommitID.Set(it.Key())
+				return
+			}
+		}
+	case "toggle-diff":
+		m.ToggleDiffLayout()
+	case "toggle-cmdlog":
+		m.ToggleCmdLog()
+	case "toggle-raw-graph":
+		m.ToggleRawGraph()
+	case "toggle-git-remote":
+		m.ToggleGitRemote()
+	case "copy-change":
+		if b := m.Revision.Peek(); b != nil {
+			m.copyText(b.Details.ChangeID)
+		}
+	case "copy-commit":
+		if b := m.Revision.Peek(); b != nil {
+			m.copyText(b.Details.CommitID)
+		}
+	case "compare-wc":
+		if b := m.Revision.Peek(); b != nil {
+			m.CompareWithWorkingCopy(b.Details.CommitID)
+		}
+	case "open-repo":
+		if m.OnOpenRepoDialog != nil {
+			m.OnOpenRepoDialog()
+		}
+	}
+}
+
+func (m *Model) copyText(text string) {
+	if m.OnCopyOverride != nil {
+		m.OnCopyOverride(text)
+	}
+	if m.lastStatusCtx != nil {
+		m.lastStatusCtx.WriteClipboard(text)
+		m.lastStatusCtx.Toast("Copied to clipboard")
+	}
+}
+
+func (m *Model) dispatch(fn func()) {
+	if fn == nil {
+		return
+	}
+	if m.Post != nil {
+		m.Post(fn)
+		return
+	}
+	fn()
+}
