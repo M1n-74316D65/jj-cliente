@@ -225,6 +225,11 @@ func TestClassifyWarnings(t *testing.T) {
 			want:   []jj.WarningKind{jj.WarnNothingToDescribe},
 		},
 		{
+			name:   "bookmark_backwards",
+			stderr: "Warning: Moving bookmarks backwards or sideways: main\n",
+			want:   []jj.WarningKind{jj.WarnBookmarkBackwards},
+		},
+		{
 			name: "multiple_deduplicated",
 			stderr: strings.Join([]string{
 				"Concurrent modification detected, resolving automatically.",

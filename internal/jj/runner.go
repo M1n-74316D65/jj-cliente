@@ -42,6 +42,11 @@ type Runner interface {
 	Stream(ctx context.Context, fn StreamFunc, args ...string) (Result, error)
 }
 
+// StdinWriter is implemented by runners that supply stdin bytes to write commands.
+type StdinWriter interface {
+	WriteStdin(ctx context.Context, stdin []byte, args ...string) (Result, error)
+}
+
 // ExecRunner executes jj subprocesses with per-invocation TOML safety overrides,
 // process-group/job-object cancellation, and exit-0 stderr capture.
 type ExecRunner struct {
@@ -53,14 +58,29 @@ type ExecRunner struct {
 	OnRecord     func(Invocation)
 }
 
+var (
+	_ Runner      = (*ExecRunner)(nil)
+	_ StdinWriter = (*ExecRunner)(nil)
+)
+
 // Read executes a read-only jj command with --ignore-working-copy and forced safety overrides.
 func (r *ExecRunner) Read(ctx context.Context, args ...string) (Result, error) {
-	return r.runBuffered(ctx, true, args...)
+	return r.runBuffered(ctx, true, nil, false, args...)
 }
 
 // Write executes a mutating jj command unless ReadOnlyAtOp or --at-op is active,
 // in which case it fails locally with *CLIError{Kind: ErrReadOnlyAtOp} without spawning.
 func (r *ExecRunner) Write(ctx context.Context, args ...string) (Result, error) {
+	return r.writeWithStdin(ctx, nil, false, args...)
+}
+
+// WriteStdin executes a mutating jj command feeding stdin unless ReadOnlyAtOp
+// or --at-op is active, in which case it fails locally with *CLIError{Kind: ErrReadOnlyAtOp}.
+func (r *ExecRunner) WriteStdin(ctx context.Context, stdin []byte, args ...string) (Result, error) {
+	return r.writeWithStdin(ctx, stdin, true, args...)
+}
+
+func (r *ExecRunner) writeWithStdin(ctx context.Context, stdin []byte, hasStdin bool, args ...string) (Result, error) {
 	if r == nil {
 		return Result{}, errors.New("jj: nil ExecRunner")
 	}
@@ -72,7 +92,7 @@ func (r *ExecRunner) Write(ctx context.Context, args ...string) (Result, error) 
 			Stderr:   "write operations are disabled in read-only --at-op mode",
 		}
 	}
-	return r.runBuffered(ctx, false, args...)
+	return r.runBuffered(ctx, false, stdin, hasStdin, args...)
 }
 
 // Stream executes a read-only jj command and delivers stdout lines incrementally to fn.
@@ -181,7 +201,7 @@ func (r *ExecRunner) Stream(ctx context.Context, fn StreamFunc, args ...string) 
 	return res, nil
 }
 
-func (r *ExecRunner) runBuffered(ctx context.Context, ignoreWorkingCopy bool, args ...string) (Result, error) {
+func (r *ExecRunner) runBuffered(ctx context.Context, ignoreWorkingCopy bool, stdin []byte, hasStdin bool, args ...string) (Result, error) {
 	if r == nil {
 		return Result{}, errors.New("jj: nil ExecRunner")
 	}
@@ -206,6 +226,9 @@ func (r *ExecRunner) runBuffered(ctx context.Context, ignoreWorkingCopy bool, ar
 	}
 	if len(r.ExtraEnv) > 0 {
 		cmd.Env = mergeEnv(os.Environ(), r.ExtraEnv)
+	}
+	if hasStdin {
+		cmd.Stdin = bytes.NewReader(stdin)
 	}
 
 	var stdoutBuf, stderrBuf bytes.Buffer

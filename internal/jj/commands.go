@@ -95,3 +95,284 @@ func GitImportArgs() []string {
 func SnapshotArgs() []string {
 	return []string{"util", "snapshot"}
 }
+
+// DescribeStdinArgs builds `jj describe -r <commitID> --stdin` arguments.
+func DescribeStdinArgs(commitID string) []string {
+	return []string{"describe", "-r", commitID, "--stdin"}
+}
+
+// CommitArgs builds `jj commit -m <msg>` arguments.
+func CommitArgs(msg string) []string {
+	return []string{"commit", "-m", msg}
+}
+
+// NewArgs builds `jj new` arguments with optional parents (-r), after (-A),
+// before (-B), message (-m), and --no-edit.
+func NewArgs(parents, after, before []string, msg string, noEdit bool) []string {
+	args := []string{"new"}
+	for _, p := range parents {
+		args = append(args, "-r", p)
+	}
+	for _, a := range after {
+		args = append(args, "-A", a)
+	}
+	for _, b := range before {
+		args = append(args, "-B", b)
+	}
+	if msg != "" {
+		args = append(args, "-m", msg)
+	}
+	if noEdit {
+		args = append(args, "--no-edit")
+	}
+	return args
+}
+
+// EditArgs builds `jj edit -r <commitID>` arguments.
+func EditArgs(commitID string) []string {
+	return []string{"edit", "-r", commitID}
+}
+
+// AbandonArgs builds `jj abandon` with repeated `-r <id>` arguments.
+func AbandonArgs(commitIDs ...string) []string {
+	args := []string{"abandon"}
+	for _, id := range commitIDs {
+		args = append(args, "-r", id)
+	}
+	return args
+}
+
+// DuplicateArgs builds `jj duplicate` with repeated `-r`, `-o`, `-A`, and `-B`.
+func DuplicateArgs(ids, onto, after, before []string) []string {
+	args := []string{"duplicate"}
+	for _, id := range ids {
+		args = append(args, "-r", id)
+	}
+	for _, o := range onto {
+		args = append(args, "-o", o)
+	}
+	for _, a := range after {
+		args = append(args, "-A", a)
+	}
+	for _, b := range before {
+		args = append(args, "-B", b)
+	}
+	return args
+}
+
+// RevertArgs builds `jj revert` with repeated `-r` and `-o`/`-A`/`-B`.
+func RevertArgs(ids, onto, after, before []string) []string {
+	args := []string{"revert"}
+	for _, id := range ids {
+		args = append(args, "-r", id)
+	}
+	for _, o := range onto {
+		args = append(args, "-o", o)
+	}
+	for _, a := range after {
+		args = append(args, "-A", a)
+	}
+	for _, b := range before {
+		args = append(args, "-B", b)
+	}
+	return args
+}
+
+// RestoreArgs builds `jj restore [-f <from>] [-t <into>] [-- root-file:"..."]`.
+func RestoreArgs(from, into string, paths ...string) []string {
+	args := []string{"restore"}
+	if from != "" {
+		args = append(args, "-f", from)
+	}
+	if into != "" {
+		args = append(args, "-t", into)
+	}
+	if len(paths) > 0 {
+		args = append(args, "--")
+		for _, p := range paths {
+			args = append(args, FilesetRootFile(p))
+		}
+	}
+	return args
+}
+
+// ParallelizeArgs builds `jj parallelize` with repeated `-r <id>`.
+func ParallelizeArgs(ids ...string) []string {
+	args := []string{"parallelize"}
+	for _, id := range ids {
+		args = append(args, "-r", id)
+	}
+	return args
+}
+
+// SimplifyParentsArgs builds `jj simplify-parents` with repeated `-r <id>`.
+func SimplifyParentsArgs(ids ...string) []string {
+	args := []string{"simplify-parents"}
+	for _, id := range ids {
+		args = append(args, "-r", id)
+	}
+	return args
+}
+
+// ConvergeArgs builds `jj converge -r change_id(<id>) --no-interactive`.
+func ConvergeArgs(changeID string) []string {
+	return []string{"converge", "-r", "change_id(" + changeID + ")", "--no-interactive"}
+}
+
+// SquashArgs builds `jj squash` arguments. When len(from)==1 and into=="" it
+// uses `-r <from[0]>` (squash into parent); otherwise repeated `-f` and `-t`.
+func SquashArgs(from []string, into, msg string, useDestMsg, keepEmptied bool) []string {
+	args := []string{"squash"}
+	if len(from) == 1 && into == "" {
+		args = append(args, "-r", from[0])
+	} else {
+		for _, f := range from {
+			args = append(args, "-f", f)
+		}
+		if into != "" {
+			args = append(args, "-t", into)
+		}
+	}
+	if useDestMsg {
+		args = append(args, "-u")
+	} else if msg != "" {
+		args = append(args, "-m", msg)
+	}
+	if keepEmptied {
+		args = append(args, "-k")
+	}
+	return args
+}
+
+// RebaseMode selects how source revisions are matched in `jj rebase`.
+type RebaseMode string
+
+const (
+	RebaseRevision RebaseMode = "-r"
+	RebaseSource   RebaseMode = "-s"
+	RebaseBranch   RebaseMode = "-b"
+)
+
+// RebaseArgs builds `jj rebase` with repeated source flags (`-r`/`-s`/`-b`)
+// and repeated destination flags (`-o`/`-A`/`-B`).
+func RebaseArgs(mode RebaseMode, ids, onto, after, before []string, skipEmptied bool) []string {
+	if mode == "" {
+		mode = RebaseRevision
+	}
+	args := []string{"rebase"}
+	for _, id := range ids {
+		args = append(args, string(mode), id)
+	}
+	for _, o := range onto {
+		args = append(args, "-o", o)
+	}
+	for _, a := range after {
+		args = append(args, "-A", a)
+	}
+	for _, b := range before {
+		args = append(args, "-B", b)
+	}
+	if skipEmptied {
+		args = append(args, "--skip-emptied")
+	}
+	return args
+}
+
+// UndoArgs builds `jj undo`.
+func UndoArgs() []string {
+	return []string{"undo"}
+}
+
+// RedoArgs builds `jj redo`.
+func RedoArgs() []string {
+	return []string{"redo"}
+}
+
+// WorkspaceUpdateStaleArgs builds `jj workspace update-stale`.
+func WorkspaceUpdateStaleArgs() []string {
+	return []string{"workspace", "update-stale"}
+}
+
+// InterdiffArgs builds `jj interdiff --git --from <from> --to <to>`.
+func InterdiffArgs(fromRev, toRev string) []string {
+	return []string{"interdiff", "--git", "--from", fromRev, "--to", toRev}
+}
+
+// BookmarkListArgs builds `jj bookmark list --all-remotes [-T <template>]`.
+func BookmarkListArgs(template string) []string {
+	args := []string{"bookmark", "list", "--all-remotes"}
+	if template != "" {
+		args = append(args, "-T", template)
+	}
+	return args
+}
+
+// BookmarkCreateArgs builds `jj bookmark create -r <rev> -- <names...>`.
+func BookmarkCreateArgs(rev string, names ...string) []string {
+	args := []string{"bookmark", "create"}
+	if rev != "" {
+		args = append(args, "-r", rev)
+	}
+	args = append(args, "--")
+	return append(args, names...)
+}
+
+// BookmarkSetArgs builds `jj bookmark set -r <rev> -- <names...>`.
+func BookmarkSetArgs(rev string, names ...string) []string {
+	args := []string{"bookmark", "set"}
+	if rev != "" {
+		args = append(args, "-r", rev)
+	}
+	args = append(args, "--")
+	return append(args, names...)
+}
+
+// BookmarkMoveArgs builds `jj bookmark move [-f <fromRev>] -t <toRev> [-- <names...>]`.
+func BookmarkMoveArgs(fromRev, toRev string, names ...string) []string {
+	args := []string{"bookmark", "move"}
+	if fromRev != "" {
+		args = append(args, "-f", fromRev)
+	}
+	if toRev != "" {
+		args = append(args, "-t", toRev)
+	}
+	if len(names) > 0 {
+		args = append(args, "--")
+		args = append(args, names...)
+	}
+	return args
+}
+
+// BookmarkRenameArgs builds `jj bookmark rename [--overwrite-existing] -- <old> <new>`.
+func BookmarkRenameArgs(oldName, newName string, overwrite bool) []string {
+	args := []string{"bookmark", "rename"}
+	if overwrite {
+		args = append(args, "--overwrite-existing")
+	}
+	return append(args, "--", oldName, newName)
+}
+
+// BookmarkDeleteArgs builds `jj bookmark delete -- <names...>`.
+func BookmarkDeleteArgs(names ...string) []string {
+	return append([]string{"bookmark", "delete", "--"}, names...)
+}
+
+// BookmarkForgetArgs builds `jj bookmark forget [--include-remotes] -- <names...>`.
+func BookmarkForgetArgs(includeRemotes bool, names ...string) []string {
+	args := []string{"bookmark", "forget"}
+	if includeRemotes {
+		args = append(args, "--include-remotes")
+	}
+	args = append(args, "--")
+	return append(args, names...)
+}
+
+// BookmarkTrackArgs builds `jj bookmark track -- <targets...>`.
+func BookmarkTrackArgs(targets ...string) []string {
+	return append([]string{"bookmark", "track", "--"}, targets...)
+}
+
+// BookmarkUntrackArgs builds `jj bookmark untrack -- <targets...>`.
+func BookmarkUntrackArgs(targets ...string) []string {
+	return append([]string{"bookmark", "untrack", "--"}, targets...)
+}

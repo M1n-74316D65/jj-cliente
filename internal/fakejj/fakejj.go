@@ -20,12 +20,14 @@ type ScriptedResult struct {
 }
 
 // Runner is a thread-safe, in-memory jj.Runner that records every invocation's
-// arguments in Calls and returns queued or handler-supplied results.
+// arguments in Calls (and stdin in CallStdins) and returns queued or handler-supplied results.
 type Runner struct {
 	mu sync.Mutex
 
-	// Calls records the raw argument slice of every Read, Write, and Stream call in order.
+	// Calls records the raw argument slice of every Read, Write, WriteStdin, and Stream call in order.
 	Calls [][]string
+	// CallStdins records the stdin slice passed for each entry in Calls (nil when no stdin was supplied).
+	CallStdins [][]byte
 
 	// ReadOnlyAtOp mirrors ExecRunner.ReadOnlyAtOp by rejecting Write calls with ErrReadOnlyAtOp.
 	ReadOnlyAtOp bool
@@ -34,15 +36,21 @@ type Runner struct {
 	OnRead func(ctx context.Context, args ...string) (jj.Result, error)
 	// OnWrite handles Write calls when no queued Write result is available.
 	OnWrite func(ctx context.Context, args ...string) (jj.Result, error)
+	// OnWriteStdin handles WriteStdin calls when no queued WriteStdin result is available.
+	OnWriteStdin func(ctx context.Context, stdin []byte, args ...string) (jj.Result, error)
 	// OnStream handles Stream calls when no queued Stream result is available.
 	OnStream func(ctx context.Context, fn jj.StreamFunc, args ...string) (jj.Result, error)
 
-	readQueue   []ScriptedResult
-	writeQueue  []ScriptedResult
-	streamQueue []ScriptedResult
+	readQueue       []ScriptedResult
+	writeQueue      []ScriptedResult
+	writeStdinQueue []ScriptedResult
+	streamQueue     []ScriptedResult
 }
 
-var _ jj.Runner = (*Runner)(nil)
+var (
+	_ jj.Runner      = (*Runner)(nil)
+	_ jj.StdinWriter = (*Runner)(nil)
+)
 
 // QueueRead enqueues a scripted response for the next Read call.
 func (r *Runner) QueueRead(res jj.Result, err error) {
@@ -56,6 +64,13 @@ func (r *Runner) QueueWrite(res jj.Result, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.writeQueue = append(r.writeQueue, ScriptedResult{Result: res, Err: err})
+}
+
+// QueueWriteStdin enqueues a scripted response for the next WriteStdin call.
+func (r *Runner) QueueWriteStdin(res jj.Result, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.writeStdinQueue = append(r.writeStdinQueue, ScriptedResult{Result: res, Err: err})
 }
 
 // QueueStream enqueues a scripted response for the next Stream call.
@@ -77,6 +92,17 @@ func (r *Runner) RecordedCalls() [][]string {
 	return out
 }
 
+// RecordedCallStdins returns a thread-safe deep copy of CallStdins aligned with RecordedCalls.
+func (r *Runner) RecordedCallStdins() [][]byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([][]byte, len(r.CallStdins))
+	for i, b := range r.CallStdins {
+		out[i] = bytes.Clone(b)
+	}
+	return out
+}
+
 // Read records args and returns the next queued Read result or invokes OnRead.
 func (r *Runner) Read(ctx context.Context, args ...string) (jj.Result, error) {
 	if r == nil {
@@ -88,6 +114,7 @@ func (r *Runner) Read(ctx context.Context, args ...string) (jj.Result, error) {
 
 	r.mu.Lock()
 	r.Calls = append(r.Calls, copyArgs(args))
+	r.CallStdins = append(r.CallStdins, nil)
 	var scripted *ScriptedResult
 	if len(r.readQueue) > 0 {
 		s := r.readQueue[0]
@@ -121,6 +148,7 @@ func (r *Runner) Write(ctx context.Context, args ...string) (jj.Result, error) {
 
 	r.mu.Lock()
 	r.Calls = append(r.Calls, copyArgs(args))
+	r.CallStdins = append(r.CallStdins, nil)
 	readOnly := r.ReadOnlyAtOp
 	var scripted *ScriptedResult
 	if !readOnly && !hasAtOpFlag(args) && len(r.writeQueue) > 0 {
@@ -151,6 +179,64 @@ func (r *Runner) Write(ctx context.Context, args ...string) (jj.Result, error) {
 	return jj.Result{}, fmt.Errorf("fakejj: unscripted Write(%v)", args)
 }
 
+// WriteStdin records args and stdin, enforces ReadOnlyAtOp / --at-op guards, and
+// invokes queued/handler responses (falling back to Write handlers if unset).
+func (r *Runner) WriteStdin(ctx context.Context, stdin []byte, args ...string) (jj.Result, error) {
+	if r == nil {
+		return jj.Result{}, errors.New("fakejj: nil Runner")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	stdinCopy := bytes.Clone(stdin)
+	if stdinCopy == nil {
+		stdinCopy = []byte{}
+	}
+
+	r.mu.Lock()
+	r.Calls = append(r.Calls, copyArgs(args))
+	r.CallStdins = append(r.CallStdins, stdinCopy)
+	readOnly := r.ReadOnlyAtOp
+	var scripted *ScriptedResult
+	if !readOnly && !hasAtOpFlag(args) {
+		if len(r.writeStdinQueue) > 0 {
+			s := r.writeStdinQueue[0]
+			r.writeStdinQueue = r.writeStdinQueue[1:]
+			scripted = &s
+		} else if len(r.writeQueue) > 0 && r.OnWriteStdin == nil {
+			s := r.writeQueue[0]
+			r.writeQueue = r.writeQueue[1:]
+			scripted = &s
+		}
+	}
+	stdinHandler := r.OnWriteStdin
+	writeHandler := r.OnWrite
+	r.mu.Unlock()
+
+	if readOnly || hasAtOpFlag(args) {
+		return jj.Result{}, &jj.CLIError{
+			Kind:     jj.ErrReadOnlyAtOp,
+			Args:     copyArgs(args),
+			ExitCode: -1,
+			Stderr:   "write operations are disabled in read-only --at-op mode",
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return jj.Result{}, err
+	}
+	if scripted != nil {
+		return scripted.Result, scripted.Err
+	}
+	if stdinHandler != nil {
+		return stdinHandler(ctx, bytes.Clone(stdin), args...)
+	}
+	if writeHandler != nil {
+		return writeHandler(ctx, args...)
+	}
+	return jj.Result{}, fmt.Errorf("fakejj: unscripted WriteStdin(%v)", args)
+}
+
 // Stream records args and streams lines from the next queued Stream result or invokes OnStream.
 func (r *Runner) Stream(ctx context.Context, fn jj.StreamFunc, args ...string) (jj.Result, error) {
 	if r == nil {
@@ -162,6 +248,7 @@ func (r *Runner) Stream(ctx context.Context, fn jj.StreamFunc, args ...string) (
 
 	r.mu.Lock()
 	r.Calls = append(r.Calls, copyArgs(args))
+	r.CallStdins = append(r.CallStdins, nil)
 	var scripted *ScriptedResult
 	if len(r.streamQueue) > 0 {
 		s := r.streamQueue[0]

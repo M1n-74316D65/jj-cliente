@@ -81,6 +81,7 @@ const (
 	WarnSnapshotRefusedSize
 	WarnBookmarkConflict
 	WarnNothingToDescribe
+	WarnBookmarkBackwards
 )
 
 // String returns the symbolic name of w.
@@ -94,6 +95,8 @@ func (w WarningKind) String() string {
 		return "WarnBookmarkConflict"
 	case WarnNothingToDescribe:
 		return "WarnNothingToDescribe"
+	case WarnBookmarkBackwards:
+		return "WarnBookmarkBackwards"
 	default:
 		return fmt.Sprintf("WarningKind(%d)", int(w))
 	}
@@ -188,6 +191,7 @@ func ClassifyWarnings(stderr string) []WarningKind {
 		{pattern: "refused to snapshot", kind: WarnSnapshotRefusedSize},
 		{pattern: "some bookmarks have conflicts", kind: WarnBookmarkConflict},
 		{pattern: "no revisions to describe.", kind: WarnNothingToDescribe},
+		{pattern: "moving bookmarks backwards or sideways", kind: WarnBookmarkBackwards},
 	}
 
 	var matches []match

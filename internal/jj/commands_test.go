@@ -60,4 +60,160 @@ func TestCommandBuilders(t *testing.T) {
 			t.Fatalf("SnapshotArgs = %v, want %v", got, want)
 		}
 	})
+
+	t.Run("M2_mutation_and_inspection_builders", func(t *testing.T) {
+		tests := []struct {
+			name string
+			got  []string
+			want []string
+		}{
+			{
+				name: "DescribeStdinArgs",
+				got:  jj.DescribeStdinArgs("c1"),
+				want: []string{"describe", "-r", "c1", "--stdin"},
+			},
+			{
+				name: "CommitArgs",
+				got:  jj.CommitArgs("msg body"),
+				want: []string{"commit", "-m", "msg body"},
+			},
+			{
+				name: "NewArgs_merge_noedit",
+				got:  jj.NewArgs([]string{"p1", "p2"}, nil, nil, "merge", true),
+				want: []string{"new", "-r", "p1", "-r", "p2", "-m", "merge", "--no-edit"},
+			},
+			{
+				name: "NewArgs_after_before",
+				got:  jj.NewArgs(nil, []string{"a1"}, []string{"b1"}, "", false),
+				want: []string{"new", "-A", "a1", "-B", "b1"},
+			},
+			{
+				name: "EditArgs",
+				got:  jj.EditArgs("c2"),
+				want: []string{"edit", "-r", "c2"},
+			},
+			{
+				name: "AbandonArgs_repeated",
+				got:  jj.AbandonArgs("c1", "c2"),
+				want: []string{"abandon", "-r", "c1", "-r", "c2"},
+			},
+			{
+				name: "DuplicateArgs",
+				got:  jj.DuplicateArgs([]string{"c1", "c2"}, []string{"o1"}, []string{"a1"}, []string{"b1"}),
+				want: []string{"duplicate", "-r", "c1", "-r", "c2", "-o", "o1", "-A", "a1", "-B", "b1"},
+			},
+			{
+				name: "RevertArgs",
+				got:  jj.RevertArgs([]string{"c1"}, []string{"o1"}, nil, nil),
+				want: []string{"revert", "-r", "c1", "-o", "o1"},
+			},
+			{
+				name: "RestoreArgs",
+				got:  jj.RestoreArgs("fromRev", "intoRev", "a.txt", "-dash.txt"),
+				want: []string{"restore", "-f", "fromRev", "-t", "intoRev", "--", `root-file:"a.txt"`, `root-file:"-dash.txt"`},
+			},
+			{
+				name: "ParallelizeArgs_repeated",
+				got:  jj.ParallelizeArgs("c1", "c2"),
+				want: []string{"parallelize", "-r", "c1", "-r", "c2"},
+			},
+			{
+				name: "SimplifyParentsArgs_repeated",
+				got:  jj.SimplifyParentsArgs("c1", "c2"),
+				want: []string{"simplify-parents", "-r", "c1", "-r", "c2"},
+			},
+			{
+				name: "ConvergeArgs",
+				got:  jj.ConvergeArgs("kmqwerty"),
+				want: []string{"converge", "-r", "change_id(kmqwerty)", "--no-interactive"},
+			},
+			{
+				name: "SquashArgs_single_parent",
+				got:  jj.SquashArgs([]string{"c1"}, "", "combined", false, true),
+				want: []string{"squash", "-r", "c1", "-m", "combined", "-k"},
+			},
+			{
+				name: "SquashArgs_multi_into_useDestMsg",
+				got:  jj.SquashArgs([]string{"c1", "c2"}, "dest", "ignored", true, false),
+				want: []string{"squash", "-f", "c1", "-f", "c2", "-t", "dest", "-u"},
+			},
+			{
+				name: "RebaseArgs",
+				got:  jj.RebaseArgs(jj.RebaseSource, []string{"c1", "c2"}, nil, []string{"a1"}, nil, true),
+				want: []string{"rebase", "-s", "c1", "-s", "c2", "-A", "a1", "--skip-emptied"},
+			},
+			{
+				name: "UndoArgs",
+				got:  jj.UndoArgs(),
+				want: []string{"undo"},
+			},
+			{
+				name: "RedoArgs",
+				got:  jj.RedoArgs(),
+				want: []string{"redo"},
+			},
+			{
+				name: "WorkspaceUpdateStaleArgs",
+				got:  jj.WorkspaceUpdateStaleArgs(),
+				want: []string{"workspace", "update-stale"},
+			},
+			{
+				name: "InterdiffArgs",
+				got:  jj.InterdiffArgs("c1", "c2"),
+				want: []string{"interdiff", "--git", "--from", "c1", "--to", "c2"},
+			},
+			{
+				name: "BookmarkListArgs",
+				got:  jj.BookmarkListArgs("BTPL"),
+				want: []string{"bookmark", "list", "--all-remotes", "-T", "BTPL"},
+			},
+			{
+				name: "BookmarkCreateArgs",
+				got:  jj.BookmarkCreateArgs("c1", "feat", "-dash"),
+				want: []string{"bookmark", "create", "-r", "c1", "--", "feat", "-dash"},
+			},
+			{
+				name: "BookmarkSetArgs",
+				got:  jj.BookmarkSetArgs("c1", "main"),
+				want: []string{"bookmark", "set", "-r", "c1", "--", "main"},
+			},
+			{
+				name: "BookmarkMoveArgs",
+				got:  jj.BookmarkMoveArgs("c1", "c2", "main"),
+				want: []string{"bookmark", "move", "-f", "c1", "-t", "c2", "--", "main"},
+			},
+			{
+				name: "BookmarkRenameArgs",
+				got:  jj.BookmarkRenameArgs("old", "new", true),
+				want: []string{"bookmark", "rename", "--overwrite-existing", "--", "old", "new"},
+			},
+			{
+				name: "BookmarkDeleteArgs",
+				got:  jj.BookmarkDeleteArgs("b1", "b2"),
+				want: []string{"bookmark", "delete", "--", "b1", "b2"},
+			},
+			{
+				name: "BookmarkForgetArgs",
+				got:  jj.BookmarkForgetArgs(true, "b1"),
+				want: []string{"bookmark", "forget", "--include-remotes", "--", "b1"},
+			},
+			{
+				name: "BookmarkTrackArgs",
+				got:  jj.BookmarkTrackArgs("main@origin"),
+				want: []string{"bookmark", "track", "--", "main@origin"},
+			},
+			{
+				name: "BookmarkUntrackArgs",
+				got:  jj.BookmarkUntrackArgs("main@origin"),
+				want: []string{"bookmark", "untrack", "--", "main@origin"},
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				if !reflect.DeepEqual(tc.got, tc.want) {
+					t.Fatalf("%s = %#v, want %#v", tc.name, tc.got, tc.want)
+				}
+			})
+		}
+	})
 }

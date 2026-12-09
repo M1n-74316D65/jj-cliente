@@ -197,4 +197,34 @@ func TestFakeJJ_HandlersCancelReadOnlyAndRace(t *testing.T) {
 			t.Fatal("expected unscripted error from Stream")
 		}
 	})
+
+	t.Run("write_stdin_recording_queue_handler_and_readonly", func(t *testing.T) {
+		fr := &fakejj.Runner{}
+		var sw jj.StdinWriter = fr
+		fr.QueueWriteStdin(jj.Result{Command: "jj describe --stdin"}, nil)
+		res, err := sw.WriteStdin(t.Context(), []byte("JJ: hello\r\nworld"), "describe", "-r", "c1", "--stdin")
+		if err != nil || res.Command != "jj describe --stdin" {
+			t.Fatalf("QueueWriteStdin failed: res=%+v err=%v", res, err)
+		}
+
+		fr.OnWriteStdin = func(_ context.Context, stdin []byte, args ...string) (jj.Result, error) {
+			return jj.Result{Stdout: stdin}, nil
+		}
+		res2, err := fr.WriteStdin(t.Context(), []byte("second"), "describe", "-r", "c2", "--stdin")
+		if err != nil || string(res2.Stdout) != "second" {
+			t.Fatalf("OnWriteStdin failed: res=%+v err=%v", res2, err)
+		}
+
+		stdins := fr.RecordedCallStdins()
+		if len(stdins) != 2 || string(stdins[0]) != "JJ: hello\r\nworld" || string(stdins[1]) != "second" {
+			t.Fatalf("RecordedCallStdins = %q", stdins)
+		}
+
+		fr.ReadOnlyAtOp = true
+		_, err = fr.WriteStdin(t.Context(), []byte("blocked"), "describe", "-r", "c3", "--stdin")
+		var cliErr *jj.CLIError
+		if !errors.As(err, &cliErr) || cliErr.Kind != jj.ErrReadOnlyAtOp {
+			t.Fatalf("expected ErrReadOnlyAtOp from WriteStdin, got %v", err)
+		}
+	})
 }

@@ -419,6 +419,34 @@ func TestRunner_ProcessGroupKillAndExit0Stderr(t *testing.T) {
 		if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
 			t.Fatalf("expected no subprocess spawned for --at-op Write")
 		}
+
+		// WriteStdin must also be blocked without spawning.
+		_, err = r.WriteStdin(t.Context(), []byte("hello"), "describe", "-r", "@", "--stdin")
+		if !errors.As(err, &cliErr) || cliErr.Kind != jj.ErrReadOnlyAtOp {
+			t.Fatalf("expected ErrReadOnlyAtOp for WriteStdin when ReadOnlyAtOp=true, got %v", err)
+		}
+		if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("expected no subprocess spawned for ReadOnlyAtOp WriteStdin")
+		}
+	})
+
+	t.Run("write_stdin_passes_exact_bytes", func(t *testing.T) {
+		r := &jj.ExecRunner{
+			Bin:      fakeBin,
+			Repo:     t.TempDir(),
+			ExtraEnv: []string{"FAKE_JJ_MODE=read-stdin"},
+		}
+		var sw jj.StdinWriter = r
+		input := []byte("Line 1\nJJ: literal trailer\nLast line")
+		res, err := sw.WriteStdin(t.Context(), input, "describe", "-r", "@", "--stdin")
+		if err != nil {
+			t.Fatalf("WriteStdin failed: %v", err)
+		}
+		got := strings.ReplaceAll(strings.TrimSuffix(string(res.Stdout), "\r\n"), "\r\n", "\n")
+		got = strings.TrimSuffix(got, "\n")
+		if got != string(input) {
+			t.Fatalf("WriteStdin echoed %q, want %q", got, string(input))
+		}
 	})
 
 	t.Run("stream_incremental_and_ctx_cancel", func(t *testing.T) {
