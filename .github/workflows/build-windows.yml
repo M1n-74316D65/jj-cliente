@@ -1,0 +1,120 @@
+name: Build Windows
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: Windows target architecture
+        type: choice
+        default: amd64
+        options:
+          - amd64
+          - arm64
+          - all
+      version:
+        description: Optional version override (defaults to version in mygo.json)
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    name: Build Windows (${{ matrix.arch }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.arch == 'all' && '["amd64","arm64"]' || github.event_name == 'workflow_dispatch' && inputs.arch == 'arm64' && '["arm64"]' || '["amd64"]') }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go 1.27.3
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.3'
+
+      - name: Build jj-cliente and NSIS installer (windows/${{ matrix.arch }})
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+          TARGET_ARCH: ${{ matrix.arch }}
+          VERSION_OVERRIDE: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $arch = $env:TARGET_ARCH
+          $mygoCfg = Get-Content -Raw 'mygo.json' | ConvertFrom-Json
+          $version = if ([string]::IsNullOrWhiteSpace($env:VERSION_OVERRIDE)) {
+            $mygoCfg.version
+          } else {
+            $env:VERSION_OVERRIDE.Trim().TrimStart('v')
+          }
+
+          # Stage jj-cliente-askpass.exe into mygo's per-platform resources dir so
+          # mygo build places it beside jj-cliente.exe and bundles it in the NSIS installer.
+          $resDir = Join-Path 'resources' "windows-$arch"
+          New-Item -ItemType Directory -Force -Path $resDir | Out-Null
+          $env:GOOS = 'windows'
+          $env:GOARCH = $arch
+          go build -trimpath -ldflags '-s -w' -o (Join-Path $resDir 'jj-cliente-askpass.exe') ./cmd/jj-cliente-askpass
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item Env:GOOS, Env:GOARCH -ErrorAction SilentlyContinue
+
+          $buildArgs = @('tool', 'mygo', 'build', '-platform', "windows/$arch", '-max-size', '20')
+          if (-not [string]::IsNullOrWhiteSpace($env:VERSION_OVERRIDE)) {
+            $buildArgs += @('-version', $version)
+          }
+          $buildArgs += '.'
+          & go @buildArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $stageDir = Join-Path 'build' "windows-$arch"
+          $exePath = Join-Path $stageDir 'jj-cliente.exe'
+          $askpassPath = Join-Path $stageDir 'jj-cliente-askpass.exe'
+          if (-not (Test-Path $exePath)) { throw "Missing $exePath" }
+          if (-not (Test-Path $askpassPath)) { throw "Missing $askpassPath" }
+
+          $releaseDir = Join-Path $env:RUNNER_TEMP "release-windows-$arch"
+          $zipStageDir = Join-Path $env:RUNNER_TEMP "zip-stage-windows-$arch"
+          New-Item -ItemType Directory -Force -Path $releaseDir, $zipStageDir | Out-Null
+
+          Copy-Item -Force -Path $exePath, $askpassPath, 'LICENSE', 'README.md' -Destination $zipStageDir
+          $zipName = "jj-cliente-$version-windows-$arch.zip"
+          $zipPath = Join-Path $releaseDir $zipName
+          Compress-Archive -Force -Path (Join-Path $zipStageDir '*') -DestinationPath $zipPath
+
+          $installer = Get-ChildItem -Path $stageDir -Filter 'jj-cliente-setup-*.exe' -File | Select-Object -First 1
+          if (-not $installer) {
+            throw "Expected NSIS installer jj-cliente-setup-*.exe in $stageDir"
+          }
+          Copy-Item -Force -Path $installer.FullName -Destination (Join-Path $releaseDir $installer.Name)
+
+          $hashLines = @()
+          foreach ($f in Get-ChildItem -Path $releaseDir -File | Sort-Object Name) {
+            $h = (Get-FileHash -Algorithm SHA256 -Path $f.FullName).Hash.ToLowerInvariant()
+            $hashLines += "$h  $($f.Name)"
+          }
+          Set-Content -Path (Join-Path $releaseDir 'SHA256SUMS.txt') -Value ($hashLines -join "`n") -Encoding utf8NoBOM
+
+          Write-Host "Packaged artifacts in $releaseDir:"
+          Get-ChildItem -Path $releaseDir | Format-Table Name, Length -AutoSize
+          Get-Content (Join-Path $releaseDir 'SHA256SUMS.txt')
+
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: jj-cliente-windows-${{ matrix.arch }}
+          path: ${{ runner.temp }}/release-windows-${{ matrix.arch }}
+          retention-days: 30
+          if-no-files-found: error
