@@ -29,6 +29,11 @@ type State struct {
 	OnClearCompare func()
 	OnResolveFile  func(file repo.FileDiff)
 	OnResolveAll   func()
+	ReadOnly       func() bool
+}
+
+func (st *State) isReadOnly() bool {
+	return st != nil && st.ReadOnly != nil && st.ReadOnly()
 }
 
 type diffMountKey struct {
@@ -289,17 +294,20 @@ func renderConflictBanner(st *State, f repo.FileDiff) {
 			Style(s.TextColor(s.Palette.Danger), s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1))
 		ui.Button("Resolve file").
 			Style(s.Padding(3, 10), s.FontSize(11)).
-			Disabled(st.OnResolveFile == nil).
+			Disabled(func() bool { return st.OnResolveFile == nil || st.isReadOnly() }).
 			OnClick(func() {
-				if st.OnResolveFile != nil {
+				if !st.isReadOnly() && st.OnResolveFile != nil {
 					st.OnResolveFile(f)
 				}
 			})
 		if conflictCount > 1 && st.OnResolveAll != nil {
 			ui.Button("Resolve all").
 				Style(s.Padding(3, 10), s.FontSize(11)).
+				Disabled(st.isReadOnly).
 				OnClick(func() {
-					st.OnResolveAll()
+					if !st.isReadOnly() {
+						st.OnResolveAll()
+					}
 				})
 		}
 	})

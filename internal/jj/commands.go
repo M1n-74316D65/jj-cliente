@@ -538,3 +538,52 @@ func GitPushArgs(opts GitPushOpts) []string {
 	}
 	return args
 }
+
+// OpLogArgs builds read-only `jj op log --no-graph [-n <limit>] [-T <template>]` arguments.
+func OpLogArgs(limit int, template string) []string {
+	args := []string{"op", "log", "--no-graph"}
+	if limit > 0 {
+		args = append(args, "-n", strconv.Itoa(limit))
+	}
+	if template != "" {
+		args = append(args, "-T", template)
+	}
+	return args
+}
+
+// OpShowArgs builds read-only `jj op show --no-graph [-p] [<opID>]` arguments.
+func OpShowArgs(opID string, patch bool) []string {
+	args := []string{"op", "show", "--no-graph"}
+	if patch {
+		args = append(args, "-p")
+	}
+	if id := strings.TrimSpace(opID); id != "" {
+		args = append(args, id)
+	}
+	return args
+}
+
+// OpDiffArgs builds read-only `jj op diff --no-graph [-p] [--from <fromOp>] [--to <toOp>]` arguments.
+func OpDiffArgs(fromOp, toOp string, patch bool) []string {
+	args := []string{"op", "diff", "--no-graph"}
+	if patch {
+		args = append(args, "-p")
+	}
+	if f := strings.TrimSpace(fromOp); f != "" {
+		args = append(args, "--from", f)
+	}
+	if t := strings.TrimSpace(toOp); t != "" {
+		args = append(args, "--to", t)
+	}
+	return args
+}
+
+// OpRestoreArgs builds `jj op restore <opID>` arguments.
+func OpRestoreArgs(opID string) []string {
+	return []string{"op", "restore", strings.TrimSpace(opID)}
+}
+
+// OpRevertArgs builds `jj op revert <opID>` arguments.
+func OpRevertArgs(opID string) []string {
+	return []string{"op", "revert", strings.TrimSpace(opID)}
+}

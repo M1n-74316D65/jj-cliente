@@ -42,6 +42,7 @@ type State struct {
 	OnTrack        func(target string)
 	OnUntrack      func(target string)
 	OnSelectCommit func(commitID string)
+	ReadOnly       func() bool
 }
 
 // NewState initializes reactive signals for the Bookmarks panel.
@@ -79,8 +80,12 @@ func (st *State) SetBookmarks(bms []jj.BookmarkRef, err error) {
 	st.Bookmarks.Set(bms)
 }
 
+func (st *State) isReadOnly() bool {
+	return st != nil && st.ReadOnly != nil && st.ReadOnly()
+}
+
 func (st *State) createFromInput() {
-	if st == nil || st.OnCreate == nil {
+	if st == nil || st.OnCreate == nil || st.isReadOnly() {
 		return
 	}
 	name := strings.TrimSpace(st.NewName.Peek())
@@ -133,7 +138,7 @@ func View(st *State) {
 				s.Background(s.Palette.Accent),
 				s.TextColor(s.Palette.AccentText),
 				s.Radius(5),
-			).OnClick(st.createFromInput)
+			).Disabled(st.isReadOnly).OnClick(st.createFromInput)
 		})
 
 		ui.Show(func() bool { return st.ErrMsg.Get() != "" }, func() {
@@ -148,6 +153,7 @@ func View(st *State) {
 			bms := st.Bookmarks.Get()
 			showGit := st.ShowGitRemote.Get()
 			loading := st.Loading.Get()
+			_ = st.isReadOnly()
 
 			var locals, remotes []jj.BookmarkRef
 			for _, bm := range bms {
@@ -208,6 +214,9 @@ func View(st *State) {
 		ui.TextInput(st.RenameNew).
 			Placeholder("New bookmark name…").
 			OnSubmit(func() {
+				if st.isReadOnly() {
+					return
+				}
 				oldName := st.RenameOld.Peek()
 				newName := strings.TrimSpace(st.RenameNew.Peek())
 				if oldName != "" && newName != "" && st.OnRename != nil {
@@ -227,7 +236,10 @@ func View(st *State) {
 				s.Background(s.Palette.Accent),
 				s.TextColor(s.Palette.AccentText),
 				s.Radius(5),
-			).OnClick(func() {
+			).Disabled(st.isReadOnly).OnClick(func() {
+				if st.isReadOnly() {
+					return
+				}
 				oldName := st.RenameOld.Peek()
 				newName := strings.TrimSpace(st.RenameNew.Peek())
 				if oldName != "" && newName != "" && st.OnRename != nil {
@@ -240,6 +252,7 @@ func View(st *State) {
 }
 
 func renderLocalBookmark(st *State, bm jj.BookmarkRef) {
+	readOnly := st.isReadOnly()
 	borderColor := s.Palette.Border
 	if bm.Conflict {
 		borderColor = s.Palette.Danger
@@ -252,7 +265,10 @@ func renderLocalBookmark(st *State, bm jj.BookmarkRef) {
 		s.BorderWidth(1),
 		s.BorderColor(borderColor),
 		s.Radius(6),
-	).Drag(DragPayload{Name: bm.Name})
+	)
+	if !readOnly {
+		card.Drag(DragPayload{Name: bm.Name})
+	}
 
 	card.Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
@@ -281,28 +297,31 @@ func renderLocalBookmark(st *State, bm jj.BookmarkRef) {
 			})
 
 			ui.Row().Style(s.Gap(4), s.Wrap(true)).Children(func() {
-				ui.Button("Set").Label("Set "+bm.Name).Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
-					if st.OnSet != nil {
+				ui.Button("Set").Label("Set "+bm.Name).Style(s.Padding(1, 6), s.FontSize(11)).Disabled(readOnly).OnClick(func() {
+					if !st.isReadOnly() && st.OnSet != nil {
 						st.OnSet(bm.Name, st.targetRev())
 					}
 				})
-				ui.Button("Move").Label("Move "+bm.Name).Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
-					if st.OnMove != nil {
+				ui.Button("Move").Label("Move "+bm.Name).Style(s.Padding(1, 6), s.FontSize(11)).Disabled(readOnly).OnClick(func() {
+					if !st.isReadOnly() && st.OnMove != nil {
 						st.OnMove(bm.Name, st.targetRev())
 					}
 				})
-				ui.Button("Rename").Label("Rename "+bm.Name).Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
+				ui.Button("Rename").Label("Rename "+bm.Name).Style(s.Padding(1, 6), s.FontSize(11)).Disabled(readOnly).OnClick(func() {
+					if st.isReadOnly() {
+						return
+					}
 					st.RenameOld.Set(bm.Name)
 					st.RenameNew.Set(bm.Name)
 					st.RenameOpen.Set(true)
 				})
-				ui.Button("Delete").Label("Delete "+bm.Name).Style(s.Padding(1, 6), s.FontSize(11), s.TextColor(s.Palette.Danger)).OnClick(func() {
-					if st.OnDelete != nil {
+				ui.Button("Delete").Label("Delete "+bm.Name).Style(s.Padding(1, 6), s.FontSize(11), s.TextColor(s.Palette.Danger)).Disabled(readOnly).OnClick(func() {
+					if !st.isReadOnly() && st.OnDelete != nil {
 						st.OnDelete(bm.Name)
 					}
 				})
-				ui.Button("Forget").Label("Forget "+bm.Name).Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
-					if st.OnForget != nil {
+				ui.Button("Forget").Label("Forget "+bm.Name).Style(s.Padding(1, 6), s.FontSize(11)).Disabled(readOnly).OnClick(func() {
+					if !st.isReadOnly() && st.OnForget != nil {
 						st.OnForget(bm.Name)
 					}
 				})
@@ -323,8 +342,8 @@ func renderLocalBookmark(st *State, bm jj.BookmarkRef) {
 								s.Padding(2, 8),
 								s.FontSize(11),
 								s.TextColor(s.Palette.Danger),
-							).OnClick(func() {
-								if st.OnDelete != nil {
+							).Disabled(readOnly).OnClick(func() {
+								if !st.isReadOnly() && st.OnDelete != nil {
 									st.OnDelete(bm.Name)
 								}
 							})
@@ -335,8 +354,8 @@ func renderLocalBookmark(st *State, bm jj.BookmarkRef) {
 							s.Padding(2, 8),
 							s.FontSize(11),
 							s.Background(s.Palette.SurfaceHover),
-						).OnClick(func() {
-							if st.OnSet != nil {
+						).Disabled(readOnly).OnClick(func() {
+							if !st.isReadOnly() && st.OnSet != nil {
 								st.OnSet(bm.Name, targetHash)
 							}
 						})
@@ -348,6 +367,7 @@ func renderLocalBookmark(st *State, bm jj.BookmarkRef) {
 }
 
 func renderRemoteBookmark(st *State, bm jj.BookmarkRef) {
+	readOnly := st.isReadOnly()
 	symbol := bm.Name + "@" + bm.Remote
 	ui.Row().Style(
 		s.Width(s.Fill),
@@ -383,14 +403,14 @@ func renderRemoteBookmark(st *State, bm jj.BookmarkRef) {
 
 		ui.Row().Style(s.Gap(4)).Children(func() {
 			if bm.Tracked {
-				ui.Button("Untrack").Label("Untrack "+symbol).Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
-					if st.OnUntrack != nil {
+				ui.Button("Untrack").Label("Untrack "+symbol).Style(s.Padding(1, 6), s.FontSize(11)).Disabled(readOnly).OnClick(func() {
+					if !st.isReadOnly() && st.OnUntrack != nil {
 						st.OnUntrack(symbol)
 					}
 				})
 			} else {
-				ui.Button("Track").Label("Track "+symbol).Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
-					if st.OnTrack != nil {
+				ui.Button("Track").Label("Track "+symbol).Style(s.Padding(1, 6), s.FontSize(11)).Disabled(readOnly).OnClick(func() {
+					if !st.isReadOnly() && st.OnTrack != nil {
 						st.OnTrack(symbol)
 					}
 				})

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/askpass"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/oplog"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/remotes"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/workspace"
 )
@@ -627,5 +629,216 @@ func TestE2E_M4_AskpassAuthCancelAndRedaction(t *testing.T) {
 
 	if u := tt.Untracked(); len(u) != 0 {
 		t.Fatalf("unexpected untracked elements in E2E askpass flow: %v", u)
+	}
+}
+
+func TestE2E_M4_OpLogAtOpRestoreRevertAndUndo(t *testing.T) {
+	jjBin, gitBin := requireJJAndGit(t)
+	tmpRoot := shortTempDir(t)
+	_, _, _ = setupIsolatedJJEnv(t, tmpRoot)
+
+	repoDir := filepath.Join(tmpRoot, "repo")
+	initColocatedJJ(t, jjBin, repoDir)
+
+	mustWriteFile(t, filepath.Join(repoDir, "a.txt"), "step one\n")
+	runRawJJ(t, jjBin, repoDir, "describe", "-m", "step one")
+	opStep1 := strings.TrimSpace(runRawJJ(t, jjBin, repoDir, "op", "log", "--no-graph", "-n", "1", "-T", "id"))
+
+	runRawJJ(t, jjBin, repoDir, "new", "-m", "step two")
+	mustWriteFile(t, filepath.Join(repoDir, "b.txt"), "step two\n")
+	runRawJJ(t, jjBin, repoDir, "status")
+	opStep2 := strings.TrimSpace(runRawJJ(t, jjBin, repoDir, "op", "log", "--no-graph", "-n", "1", "-T", "id"))
+
+	runRawJJ(t, jjBin, repoDir, "new", "-m", "temp three")
+	mustWriteFile(t, filepath.Join(repoDir, "c.txt"), "step three\n")
+	runRawJJ(t, jjBin, repoDir, "describe", "-m", "step three")
+	opStep3 := strings.TrimSpace(runRawJJ(t, jjBin, repoDir, "op", "log", "--no-graph", "-n", "1", "-T", "id"))
+
+	hasSubject := func(rows []jj.LogRow, subj string) bool {
+		for _, r := range rows {
+			if r.Subject == subj {
+				return true
+			}
+		}
+		return false
+	}
+
+	layout, err := jj.ResolveWorkspace(repoDir)
+	if err != nil {
+		t.Fatalf("ResolveWorkspace: %v", err)
+	}
+	ver, err := jj.CheckBinaryVersion(t.Context(), jjBin)
+	if err != nil {
+		t.Fatalf("CheckBinaryVersion: %v", err)
+	}
+	runner := &jj.ExecRunner{
+		Bin:    jjBin,
+		Repo:   layout.WorkspaceRoot,
+		GitBin: gitBin,
+	}
+	svc := repo.NewService(repo.ServiceOptions{
+		Layout:  layout,
+		Version: ver,
+		Runner:  runner,
+	})
+	prefs := app.NewAppPrefs(app.NewMemoryPrefsStore())
+	m := workspace.NewModel(svc, prefs, nil)
+	t.Cleanup(func() {
+		m.Close()
+		svc.Close()
+	})
+	tt := ui.NewTester(m.View, 1280, 900)
+	t.Cleanup(tt.Close)
+
+	waitLogReady(t, tt, m)
+	waitUIE2E(t, tt, "initial log shows all 3 steps", func() bool {
+		rows := m.RawRows.Peek()
+		return hasSubject(rows, "step one") && hasSubject(rows, "step two") && hasSubject(rows, "step three")
+	})
+
+	// Open Op Log drawer.
+	if err := tt.Click("Op Log"); err != nil {
+		t.Fatalf("Click Op Log: %v", err)
+	}
+	waitUIE2E(t, tt, "Op Log lists at least 3 operations", func() bool {
+		return m.OpLogOpen.Peek() &&
+			!m.OpLogState.Loading.Peek() &&
+			len(m.OpLogState.Ops.Peek()) >= 3 &&
+			tt.HasText(oplog.ShortOpID(opStep1)) &&
+			tt.HasText(oplog.ShortOpID(opStep3))
+	})
+
+	// Helper to scroll within the left Op Log list so any target row is in viewport before clicking.
+	scrollAndClickOp := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err == nil {
+			return
+		}
+		// Locate a point inside the left op list column below the header.
+		listPt := ui.Point{X: 160, Y: 740}
+		if r, ok := tt.Find("Close Op Log"); ok {
+			listPt = ui.Point{X: 160, Y: r.Y + r.H + 60}
+		}
+		for range 12 {
+			tt.Scroll(listPt, 0, 80)
+			if err := tt.Click(label); err == nil {
+				return
+			}
+		}
+		for range 16 {
+			tt.Scroll(listPt, 0, -80)
+			if err := tt.Click(label); err == nil {
+				return
+			}
+		}
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("Click %q after scrolling Op Log: %v", label, err)
+		}
+	}
+
+	// Inspect opStep1 -> enters --at-op read-only preview and renders log matching opStep1.
+	short1 := oplog.ShortOpID(opStep1)
+	scrollAndClickOp("Inspect op " + short1)
+	waitUIE2E(t, tt, "--at-op preview shows opStep1 log state", func() bool {
+		rows := m.RawRows.Peek()
+		return m.AtOpID.Peek() == opStep1 &&
+			svc.ReadOnlyAtOp() &&
+			!m.LoadingLog.Peek() &&
+			hasSubject(rows, "step one") &&
+			!hasSubject(rows, "step two") &&
+			!hasSubject(rows, "step three") &&
+			tt.HasText("Viewing repo at operation "+short1+" — read-only") &&
+			tt.HasText("Return to present") &&
+			!m.OpLogState.DetailLoading.Peek() &&
+			m.OpLogState.DetailText.Peek() != ""
+	})
+	if detail := m.OpLogState.DetailText.Peek(); !strings.Contains(detail, "step one") {
+		t.Fatalf("expected op show output for opStep1 to mention 'step one', got:\n%s", detail)
+	}
+
+	// Programmatic write while --at-op must fail with ErrReadOnlyAtOp and leave head untouched.
+	blockedRes := <-svc.Submit(t.Context(), repo.WriteOp{
+		Label:    "Blocked while --at-op",
+		Args:     jj.CommitArgs("should fail"),
+		Undoable: true,
+	})
+	var cliErr *jj.CLIError
+	if !errors.As(blockedRes.Err, &cliErr) || cliErr.Kind != jj.ErrReadOnlyAtOp {
+		t.Fatalf("expected ErrReadOnlyAtOp from svc.Submit, got %v", blockedRes.Err)
+	}
+	if gotHead := strings.TrimSpace(runRawJJ(t, jjBin, repoDir, "op", "log", "--no-graph", "-n", "1", "-T", "id")); gotHead != opStep3 {
+		t.Fatalf("head op changed during --at-op write attempt: got %q want %q", gotHead, opStep3)
+	}
+
+	// Compare opStep2 vs currently selected opStep1 via `op diff`.
+	short2 := oplog.ShortOpID(opStep2)
+	scrollAndClickOp("Compare op " + short2)
+	waitUIE2E(t, tt, "Op Diff output loaded", func() bool {
+		return m.OpLogState.DetailMode.Peek() == oplog.DetailModeDiff &&
+			!m.OpLogState.DetailLoading.Peek() &&
+			strings.Contains(m.OpLogState.DetailText.Peek(), "From operation:")
+	})
+
+	// Restore to opStep1 via UI confirmation AlertDialog -> log matches opStep1 in present.
+	if err := tt.Click("Restore to this op…"); err != nil {
+		t.Fatalf("Click Restore to this op: %v", err)
+	}
+	waitUIE2E(t, tt, "Confirm Restore dialog opens", func() bool {
+		return tt.HasExactText("Confirm Restore")
+	})
+	if err := tt.Click("Confirm Restore"); err != nil {
+		t.Fatalf("Click Confirm Restore: %v", err)
+	}
+	waitUIE2E(t, tt, "Restore exits --at-op and matches opStep1 state", func() bool {
+		rows := m.RawRows.Peek()
+		return m.AtOpID.Peek() == "" &&
+			!svc.ReadOnlyAtOp() &&
+			!m.LoadingLog.Peek() &&
+			hasSubject(rows, "step one") &&
+			!hasSubject(rows, "step two") &&
+			!hasSubject(rows, "step three") &&
+			!tt.HasText("Return to present")
+	})
+
+	// Click Undo -> restores full 3-step history.
+	if err := tt.Click("Undo"); err != nil {
+		t.Fatalf("Click Undo after op restore: %v", err)
+	}
+	waitUIE2E(t, tt, "Undo brings back step two and step three", func() bool {
+		rows := m.RawRows.Peek()
+		return !m.LoadingLog.Peek() &&
+			hasSubject(rows, "step one") &&
+			hasSubject(rows, "step two") &&
+			hasSubject(rows, "step three")
+	})
+
+	// Select opStep3 (`describe -m "step three"`) and revert it via `op revert` confirmation.
+	short3 := oplog.ShortOpID(opStep3)
+	waitUIE2E(t, tt, "Op Log shows opStep3 after restore+undo", func() bool {
+		return !m.OpLogState.Loading.Peek() && tt.HasText(short3)
+	})
+	scrollAndClickOp("Inspect op " + short3)
+	waitUIE2E(t, tt, "opStep3 selected", func() bool {
+		return m.OpLogState.SelectedOpID.Peek() == opStep3 && !m.OpLogState.DetailLoading.Peek()
+	})
+	if err := tt.Click("Revert this op…"); err != nil {
+		t.Fatalf("Click Revert this op: %v", err)
+	}
+	waitUIE2E(t, tt, "Confirm Revert dialog opens", func() bool {
+		return tt.HasExactText("Confirm Revert")
+	})
+	if err := tt.Click("Confirm Revert"); err != nil {
+		t.Fatalf("Click Confirm Revert: %v", err)
+	}
+	waitUIE2E(t, tt, "Revert rolls back opStep3 description to temp three", func() bool {
+		rows := m.RawRows.Peek()
+		return m.AtOpID.Peek() == "" &&
+			!m.LoadingLog.Peek() &&
+			hasSubject(rows, "temp three") &&
+			!hasSubject(rows, "step three")
+	})
+
+	if u := tt.Untracked(); len(u) != 0 {
+		t.Fatalf("unexpected untracked elements in E2E OpLog flow: %v", u)
 	}
 }

@@ -303,6 +303,31 @@ func TestCommandBuilders(t *testing.T) {
 					"--dry-run",
 				},
 			},
+			{
+				name: "OpLogArgs",
+				got:  jj.OpLogArgs(50, jj.OpLogTemplate(jj.Version{})),
+				want: []string{"op", "log", "--no-graph", "-n", "50", "-T", jj.OpLogTemplate(jj.Version{})},
+			},
+			{
+				name: "OpShowArgs_with_patch",
+				got:  jj.OpShowArgs("op123", true),
+				want: []string{"op", "show", "--no-graph", "-p", "op123"},
+			},
+			{
+				name: "OpDiffArgs_with_patch",
+				got:  jj.OpDiffArgs("op1", "op2", true),
+				want: []string{"op", "diff", "--no-graph", "-p", "--from", "op1", "--to", "op2"},
+			},
+			{
+				name: "OpRestoreArgs",
+				got:  jj.OpRestoreArgs("op1"),
+				want: []string{"op", "restore", "op1"},
+			},
+			{
+				name: "OpRevertArgs",
+				got:  jj.OpRevertArgs("op2"),
+				want: []string{"op", "revert", "op2"},
+			},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {

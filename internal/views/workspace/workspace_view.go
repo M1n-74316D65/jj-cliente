@@ -37,6 +37,7 @@ import (
 	logview "github.com/M1n-74316D65/jj-cliente/internal/views/log"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/mergeeditor"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/msgeditor"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/oplog"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/rebase"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/remotes"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/toast"
@@ -84,6 +85,8 @@ type Model struct {
 
 	CmdLogOpen *ui.Signal[bool]
 	CmdEntries *ui.Signal[[]repo.CommandEntry]
+	OpLogOpen  *ui.Signal[bool]
+	AtOpID     *ui.Signal[string]
 
 	StaleWarning    *ui.Signal[string]
 	WatchWarning    *ui.Signal[string]
@@ -103,6 +106,7 @@ type Model struct {
 	RebaseState     *rebase.State
 	RemotesState    *remotes.State
 	AskpassState    *askpass.State
+	OpLogState      *oplog.State
 	DiffState       *diffview.State
 	HunkPicker      *hunkpicker.State
 	MsgEditor       *msgeditor.State
@@ -119,6 +123,10 @@ type Model struct {
 	divOpenSeq       uint64
 	bmSeq            uint64
 	remotesOpenSeq   uint64
+	opLogSeq         uint64
+	opDetailSeq      uint64
+	cancelOpList     context.CancelFunc
+	cancelOpDetail   context.CancelFunc
 	rebasePreviewSeq atomic.Uint64
 
 	immEditDialogOpen   *ui.Signal[bool]
@@ -147,6 +155,14 @@ type Model struct {
 	dropSourceIDs   []string
 	dropTargetID    string
 	dropZone        logview.DropZone
+
+	opRestoreDialogOpen *ui.Signal[bool]
+	opRestoreDialogMsg  *ui.Signal[string]
+	opRestoreTargetID   string
+
+	opRevertDialogOpen *ui.Signal[bool]
+	opRevertDialogMsg  *ui.Signal[string]
+	opRevertTargetID   string
 }
 
 // NewModel creates a Workspace Model bound to svc and prefs.
@@ -168,57 +184,63 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 	ctx, cancel := context.WithCancel(context.Background())
 
 	m := &Model{
-		svc:                svc,
-		prefs:              prefs,
-		ctx:                ctx,
-		cancel:             cancel,
-		HunkPicker:         hunkpicker.NewState(),
-		MsgEditor:          msgeditor.NewState(),
-		MergeEditor:        mergeeditor.NewState(),
-		Rows:               ui.NewSignalFunc([]logview.LogItem(nil), nil),
-		RawRows:            ui.NewSignalFunc([]jj.LogRow(nil), nil),
-		LogLimit:           ui.NewSignal(defaultLogLimit),
-		HasMore:            true,
-		SelectedCommitID:   ui.NewSignal(""),
-		SelectedSet:        ui.NewSet[string](),
-		RevsetDraft:        ui.NewSignal("default"),
-		ActiveRevset:       ui.NewSignal("default"),
-		RevsetError:        ui.NewSignal(""),
-		LoadingLog:         ui.NewSignal(false),
-		Revision:           ui.NewSignalFunc[*repo.RevisionBundle](nil, nil),
-		RevisionVersion:    ui.NewSignal(0),
-		LoadingRev:         ui.NewSignal(false),
-		RevError:           ui.NewSignal(""),
-		SelectedFile:       ui.NewSignal(""),
-		ForceLoadPath:      ui.NewSignal(""),
-		DiffLayout:         ui.NewSignal(diffLay),
-		CompareFrom:        ui.NewSignal(""),
-		CompareTo:          ui.NewSignal(""),
-		CompareFiles:       ui.NewSignalFunc([]repo.FileDiff(nil), nil),
-		CmdLogOpen:         ui.NewSignal(false),
-		CmdEntries:         ui.NewSignalFunc([]repo.CommandEntry(nil), nil),
-		StaleWarning:       ui.NewSignal(""),
-		WatchWarning:       ui.NewSignal(""),
-		SnapshotWarning:    ui.NewSignal(""),
-		ShowGitRemote:      ui.NewSignal(prefs.ShowGitRemote()),
-		ShowRawGraph:       ui.NewSignal(prefs.ShowRawGraph()),
-		SplitWidth:         ui.NewSignal(prefs.SplitWidth()),
-		Palette:            pal,
-		OnOpenRepoDialog:   onOpenRepo,
-		activated:          ui.NewSignal(""),
-		immEditDialogOpen:  ui.NewSignal(false),
-		immEditDialogMsg:   ui.NewSignal(""),
-		abandonDialogOpen:  ui.NewSignal(false),
-		abandonDialogTitle: ui.NewSignal("Abandon Revision?"),
-		abandonDialogMsg:   ui.NewSignal(""),
-		restoreDialogOpen:  ui.NewSignal(false),
-		restoreDialogMsg:   ui.NewSignal(""),
-		bmMoveDialogOpen:   ui.NewSignal(false),
-		bmMoveDialogMsg:    ui.NewSignal(""),
-		dropDialogOpen:     ui.NewSignal(false),
-		dropDialogTitle:    ui.NewSignal("Confirm Drop?"),
-		dropDialogMsg:      ui.NewSignal(""),
-		LeftTab:            ui.NewSignal(0),
+		svc:                 svc,
+		prefs:               prefs,
+		ctx:                 ctx,
+		cancel:              cancel,
+		HunkPicker:          hunkpicker.NewState(),
+		MsgEditor:           msgeditor.NewState(),
+		MergeEditor:         mergeeditor.NewState(),
+		Rows:                ui.NewSignalFunc([]logview.LogItem(nil), nil),
+		RawRows:             ui.NewSignalFunc([]jj.LogRow(nil), nil),
+		LogLimit:            ui.NewSignal(defaultLogLimit),
+		HasMore:             true,
+		SelectedCommitID:    ui.NewSignal(""),
+		SelectedSet:         ui.NewSet[string](),
+		RevsetDraft:         ui.NewSignal("default"),
+		ActiveRevset:        ui.NewSignal("default"),
+		RevsetError:         ui.NewSignal(""),
+		LoadingLog:          ui.NewSignal(false),
+		Revision:            ui.NewSignalFunc[*repo.RevisionBundle](nil, nil),
+		RevisionVersion:     ui.NewSignal(0),
+		LoadingRev:          ui.NewSignal(false),
+		RevError:            ui.NewSignal(""),
+		SelectedFile:        ui.NewSignal(""),
+		ForceLoadPath:       ui.NewSignal(""),
+		DiffLayout:          ui.NewSignal(diffLay),
+		CompareFrom:         ui.NewSignal(""),
+		CompareTo:           ui.NewSignal(""),
+		CompareFiles:        ui.NewSignalFunc([]repo.FileDiff(nil), nil),
+		CmdLogOpen:          ui.NewSignal(false),
+		CmdEntries:          ui.NewSignalFunc([]repo.CommandEntry(nil), nil),
+		OpLogOpen:           ui.NewSignal(false),
+		AtOpID:              ui.NewSignal(""),
+		StaleWarning:        ui.NewSignal(""),
+		WatchWarning:        ui.NewSignal(""),
+		SnapshotWarning:     ui.NewSignal(""),
+		ShowGitRemote:       ui.NewSignal(prefs.ShowGitRemote()),
+		ShowRawGraph:        ui.NewSignal(prefs.ShowRawGraph()),
+		SplitWidth:          ui.NewSignal(prefs.SplitWidth()),
+		Palette:             pal,
+		OnOpenRepoDialog:    onOpenRepo,
+		activated:           ui.NewSignal(""),
+		immEditDialogOpen:   ui.NewSignal(false),
+		immEditDialogMsg:    ui.NewSignal(""),
+		abandonDialogOpen:   ui.NewSignal(false),
+		abandonDialogTitle:  ui.NewSignal("Abandon Revision?"),
+		abandonDialogMsg:    ui.NewSignal(""),
+		restoreDialogOpen:   ui.NewSignal(false),
+		restoreDialogMsg:    ui.NewSignal(""),
+		bmMoveDialogOpen:    ui.NewSignal(false),
+		bmMoveDialogMsg:     ui.NewSignal(""),
+		dropDialogOpen:      ui.NewSignal(false),
+		dropDialogTitle:     ui.NewSignal("Confirm Drop?"),
+		dropDialogMsg:       ui.NewSignal(""),
+		opRestoreDialogOpen: ui.NewSignal(false),
+		opRestoreDialogMsg:  ui.NewSignal(""),
+		opRevertDialogOpen:  ui.NewSignal(false),
+		opRevertDialogMsg:   ui.NewSignal(""),
+		LeftTab:             ui.NewSignal(0),
 	}
 	m.Toasts = toast.NewState(toast.DefaultAutoHide, m.dispatch)
 	m.DescribeState = describe.NewState()
@@ -307,7 +329,57 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 			m.svc.RegisterSecret(sec)
 		}
 	}
+	m.OpLogState = oplog.NewState()
+	m.OpLogState.OnSelectOp = func(op jj.OpEntry) {
+		m.selectOpEntry(op)
+	}
+	m.OpLogState.OnExitAtOp = func() {
+		m.ExitAtOp()
+	}
+	m.OpLogState.OnCompareDiff = func(fromOp, toOp string, patch bool) {
+		m.loadOpDiff(fromOp, toOp, patch)
+	}
+	m.OpLogState.OnClearCompare = func() {
+		if m.OpLogState == nil {
+			return
+		}
+		m.OpLogState.CompareFromOpID.Set("")
+		m.OpLogState.DetailMode.Set(oplog.DetailModeShow)
+		if sel := m.OpLogState.SelectedOpID.Peek(); sel != "" {
+			m.loadOpShow(sel, m.OpLogState.ShowPatch.Peek())
+		}
+	}
+	m.OpLogState.OnTogglePatch = func(patch bool) {
+		if m.OpLogState == nil {
+			return
+		}
+		m.OpLogState.ShowPatch.Set(patch)
+		if m.OpLogState.DetailMode.Peek() == oplog.DetailModeDiff {
+			if from := m.OpLogState.CompareFromOpID.Peek(); from != "" {
+				if to := m.OpLogState.SelectedOpID.Peek(); to != "" {
+					m.loadOpDiff(from, to, patch)
+					return
+				}
+			}
+		}
+		if sel := m.OpLogState.SelectedOpID.Peek(); sel != "" {
+			m.loadOpShow(sel, patch)
+		}
+	}
+	m.OpLogState.OnRequestRestore = func(op jj.OpEntry) {
+		m.ConfirmOpRestore(op)
+	}
+	m.OpLogState.OnRequestRevert = func(op jj.OpEntry) {
+		m.ConfirmOpRevert(op)
+	}
+	m.OpLogState.OnRefresh = func() {
+		m.RefreshOpLog()
+	}
+	m.OpLogState.OnClose = func() {
+		m.OpLogOpen.Set(false)
+	}
 	m.BookmarksState = bookmarks.NewState(m.SelectedCommitID, m.ShowGitRemote)
+	m.BookmarksState.ReadOnly = m.isReadOnlyAtOp
 	m.BookmarksState.OnCreate = func(name, rev string) {
 		m.CreateBookmark(name, rev)
 	}
@@ -339,6 +411,7 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 	}
 
 	m.LogState = &logview.State{
+		ReadOnly:         m.isReadOnlyAtOp,
 		Items:            m.Rows,
 		SelectedCommitID: m.SelectedCommitID,
 		SelectedSet:      m.SelectedSet,
@@ -435,6 +508,7 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 	}
 
 	m.DiffState = &diffview.State{
+		ReadOnly:        m.isReadOnlyAtOp,
 		Revision:        m.Revision,
 		CompareFrom:     m.CompareFrom,
 		CompareTo:       m.CompareTo,
@@ -515,6 +589,9 @@ func (m *Model) View() {
 	ui.Shortcut(ui.Cmd, ui.KeyL, func() {
 		m.ToggleCmdLog()
 	})
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyO, func() {
+		m.ToggleOpLog()
+	})
 	ui.Shortcut(ui.Cmd, ui.KeyF, func() {
 		if m.LogState.RevsetInputEl.Valid() {
 			m.LogState.RevsetInputEl.Focus()
@@ -529,22 +606,22 @@ func (m *Model) View() {
 		}
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyZ, func() {
-		if !ui.Current().FocusTakesText() {
+		if !ui.Current().FocusTakesText() && !m.isReadOnlyState() {
 			m.Undo()
 		}
 	})
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ, func() {
-		if !ui.Current().FocusTakesText() {
+		if !ui.Current().FocusTakesText() && !m.isReadOnlyState() {
 			m.Redo()
 		}
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyS, func() {
-		if !ui.Current().FocusTakesText() && m.DescribeState != nil {
+		if !ui.Current().FocusTakesText() && !m.isReadOnlyState() && m.DescribeState != nil {
 			m.DescribeState.SaveDescribe()
 		}
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyEnter, func() {
-		if !ui.Current().FocusTakesText() && m.DescribeState != nil {
+		if !ui.Current().FocusTakesText() && !m.isReadOnlyState() && m.DescribeState != nil {
 			m.DescribeState.Commit()
 		}
 	})
@@ -586,14 +663,28 @@ func (m *Model) View() {
 					OnClick(func() {
 						m.OpenPush()
 					})
-				ui.Button("Undo").Style(s.Padding(3, 8), s.FontSize(12)).OnClick(func() {
-					m.Undo()
-				})
-				ui.Button("Redo").Style(s.Padding(3, 8), s.FontSize(12)).OnClick(func() {
-					m.Redo()
-				})
+				ui.Button("Undo").Style(s.Padding(3, 8), s.FontSize(12)).
+					Disabled(m.isReadOnlyAtOp).
+					OnClick(func() {
+						m.Undo()
+					})
+				ui.Button("Redo").Style(s.Padding(3, 8), s.FontSize(12)).
+					Disabled(m.isReadOnlyAtOp).
+					OnClick(func() {
+						m.Redo()
+					})
 				ui.Button("Refresh").Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
 					m.Refresh()
+				})
+				ui.Show(func() bool { return !m.OpLogOpen.Get() }, func() {
+					ui.Button("Op Log").Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
+						m.ToggleOpLog()
+					})
+				})
+				ui.Show(m.OpLogOpen.Get, func() {
+					ui.Button("Hide Op Log").Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
+						m.ToggleOpLog()
+					})
 				})
 				ui.Button(func() string {
 					if m.CmdLogOpen.Get() {
@@ -614,6 +705,26 @@ func (m *Model) View() {
 			})
 		})
 
+		// Read-only --at-op time-travel warning banner.
+		ui.Show(func() bool { return m.AtOpID.Get() != "" }, func() {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(6, 12),
+				s.Gap(8),
+				s.Align(s.Center),
+				s.Background(theme.WarnBannerBG),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(theme.WarnBannerBorder),
+			).Children(func() {
+				ui.Text(func() string {
+					return fmt.Sprintf("Viewing repo at operation %s — read-only", oplog.ShortOpID(m.AtOpID.Get()))
+				}).Style(s.TextColor(s.Palette.Warning), s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1), s.Width(s.Fill))
+				ui.Button("Return to present").Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
+					m.ExitAtOp()
+				})
+			})
+		})
+
 		// Non-fatal / persistent operational warning banners.
 		ui.Show(func() bool { return m.StaleWarning.Get() != "" }, func() {
 			ui.Row().Style(
@@ -627,9 +738,11 @@ func (m *Model) View() {
 			).Children(func() {
 				ui.Text("Working copy is stale — automatic snapshots paused.").Style(s.TextColor(s.Palette.Warning), s.FontSize(12), s.FontWeight(s.Semibold))
 				ui.Text(m.StaleWarning).Style(theme.MutedSmall, s.Grow(1), s.Width(s.Fill), s.Ellipsis("…"))
-				ui.Button("Update stale").Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
-					m.UpdateStaleWorkingCopy()
-				})
+				ui.Button("Update stale").Style(s.Padding(2, 8), s.FontSize(11)).
+					Disabled(m.isReadOnlyAtOp).
+					OnClick(func() {
+						m.UpdateStaleWorkingCopy()
+					})
 			})
 		})
 
@@ -689,6 +802,11 @@ func (m *Model) View() {
 			SecondMin: 320,
 		}).Style(s.Grow(1), s.Width(s.Fill))
 
+		// Bottom Collapsible Operation Log Drawer.
+		ui.Show(m.OpLogOpen.Get, func() {
+			oplog.Drawer(m.OpLogState)
+		})
+
 		// Bottom Collapsible Command Log Drawer.
 		ui.Show(m.CmdLogOpen.Get, func() {
 			cmdlog.Drawer(m.CmdEntries, m.copyText, func() {
@@ -738,6 +856,18 @@ func (m *Model) View() {
 		ui.AlertButton{Label: "Cancel"},
 		ui.AlertButton{Label: "Confirm Drop", OnClick: func() {
 			m.executeDrop(m.dropSourceIDs, m.dropTargetID, m.dropZone, m.dropAction)
+		}},
+	)
+	ui.AlertDialog(m.opRestoreDialogOpen, "Restore Repository Operation?", m.opRestoreDialogMsg,
+		ui.AlertButton{Label: "Cancel"},
+		ui.AlertButton{Label: "Confirm Restore", Destructive: true, OnClick: func() {
+			m.executeOpRestore(m.opRestoreTargetID)
+		}},
+	)
+	ui.AlertDialog(m.opRevertDialogOpen, "Revert Repository Operation?", m.opRevertDialogMsg,
+		ui.AlertButton{Label: "Cancel"},
+		ui.AlertButton{Label: "Confirm Revert", Destructive: true, OnClick: func() {
+			m.executeOpRevert(m.opRevertTargetID)
 		}},
 	)
 }
@@ -944,6 +1074,12 @@ func (m *Model) RunWriteOp(op repo.WriteOp, onSuccess func(repo.WriteResult)) {
 	if m.svc == nil {
 		return
 	}
+	if m.isReadOnlyState() {
+		if m.Toasts != nil {
+			m.Toasts.Push("Write operations disabled in read-only --at-op mode", toast.SeverityWarn, "", nil)
+		}
+		return
+	}
 	ch := m.svc.Submit(context.Background(), op)
 	go func() {
 		res := <-ch
@@ -963,6 +1099,9 @@ func (m *Model) RunWriteOp(op repo.WriteOp, onSuccess func(repo.WriteResult)) {
 				onSuccess(res)
 			}
 			m.Refresh()
+			if m.OpLogOpen != nil && m.OpLogOpen.Peek() {
+				m.RefreshOpLog()
+			}
 		})
 	}()
 }
@@ -972,6 +1111,12 @@ func (m *Model) RunWriteOp(op repo.WriteOp, onSuccess func(repo.WriteResult)) {
 // completed or cancelled outcome via Toasts and onSuccess.
 func (m *Model) RunInteractiveTool(label, title, subtitle string, op repo.WriteOp, onSuccess func(repo.WriteResult)) {
 	if m.svc == nil {
+		return
+	}
+	if m.isReadOnlyState() {
+		if m.Toasts != nil {
+			m.Toasts.Push("Write operations disabled in read-only --at-op mode", toast.SeverityWarn, "", nil)
+		}
 		return
 	}
 	resCh := m.submitInteractiveAsync(title, subtitle, op)
@@ -1001,6 +1146,9 @@ func (m *Model) RunInteractiveTool(label, title, subtitle string, op repo.WriteO
 				onSuccess(res)
 			}
 			m.Refresh()
+			if m.OpLogOpen != nil && m.OpLogOpen.Peek() {
+				m.RefreshOpLog()
+			}
 		})
 	}()
 }
@@ -1601,7 +1749,7 @@ func (m *Model) EditRevision(row jj.LogRow) {
 // AbandonRevisions abandons rows, prompting with a confirmation AlertDialog when
 // confirm is true (such as keyboard `a` or multi-revision abandon).
 func (m *Model) AbandonRevisions(rows []jj.LogRow, confirm bool) {
-	if m.svc == nil || len(rows) == 0 {
+	if m.svc == nil || len(rows) == 0 || m.isReadOnlyState() {
 		return
 	}
 	var ids []string
@@ -1683,7 +1831,7 @@ func (m *Model) RevertRevisions(commitIDs []string) {
 
 // RestoreFromParent prompts for confirmation before restoring row from its first parent.
 func (m *Model) RestoreFromParent(row jj.LogRow) {
-	if m.svc == nil || row.CommitID == "" || row.IsRoot() || row.Immutable || len(row.Parents) == 0 {
+	if m.svc == nil || row.CommitID == "" || row.IsRoot() || row.Immutable || len(row.Parents) == 0 || m.isReadOnlyState() {
 		return
 	}
 	short := row.ChangeShort.Prefix + row.ChangeShort.Rest
@@ -1753,7 +1901,7 @@ func (m *Model) SquashIntoParent(row jj.LogRow) {
 
 // OpenRebase populates destination candidates and opens the Rebase modal for commitIDs.
 func (m *Model) OpenRebase(commitIDs []string) {
-	if m.svc == nil || m.RebaseState == nil || len(commitIDs) == 0 {
+	if m.svc == nil || m.RebaseState == nil || len(commitIDs) == 0 || m.isReadOnlyState() {
 		return
 	}
 	selected := make(map[string]bool, len(commitIDs))
@@ -1786,7 +1934,265 @@ func (m *Model) OpenRebase(commitIDs []string) {
 }
 
 func (m *Model) isReadOnlyAtOp() bool {
+	if m.AtOpID != nil && m.AtOpID.Get() != "" {
+		return true
+	}
 	return m.svc != nil && m.svc.ReadOnlyAtOp()
+}
+
+func (m *Model) isReadOnlyState() bool {
+	if m.AtOpID != nil && m.AtOpID.Peek() != "" {
+		return true
+	}
+	return m.svc != nil && m.svc.ReadOnlyAtOp()
+}
+
+// ToggleOpLog opens or closes the bottom Operation Log drawer.
+func (m *Model) ToggleOpLog() {
+	if m.OpLogOpen == nil {
+		return
+	}
+	next := !m.OpLogOpen.Peek()
+	m.OpLogOpen.Set(next)
+	if next {
+		m.RefreshOpLog()
+	}
+}
+
+// RefreshOpLog reloads the repository's operation timeline via `jj op log`.
+func (m *Model) RefreshOpLog() {
+	if m.svc == nil || m.OpLogState == nil {
+		return
+	}
+	if m.cancelOpList != nil {
+		m.cancelOpList()
+	}
+	m.opLogSeq++
+	seq := m.opLogSeq
+	m.OpLogState.Loading.Set(true)
+	m.OpLogState.ErrMsg.Set("")
+	m.cancelOpList = m.svc.ListOps(200, func(ops []jj.OpEntry, err error) {
+		m.dispatch(func() {
+			if m.opLogSeq != seq || m.OpLogState == nil {
+				return
+			}
+			m.OpLogState.Loading.Set(false)
+			if err != nil {
+				m.OpLogState.ErrMsg.Set(err.Error())
+				return
+			}
+			m.OpLogState.ErrMsg.Set("")
+			m.OpLogState.Ops.Set(ops)
+			curSel := m.OpLogState.SelectedOpID.Peek()
+			found := false
+			for _, op := range ops {
+				if op.ID == curSel {
+					found = true
+					break
+				}
+			}
+			if !found && len(ops) > 0 {
+				m.OpLogState.SelectedOpID.Set(ops[0].ID)
+				m.loadOpShow(ops[0].ID, m.OpLogState.ShowPatch.Peek())
+			}
+		})
+	})
+}
+
+func (m *Model) selectOpEntry(op jj.OpEntry) {
+	if m.OpLogState == nil || op.ID == "" {
+		return
+	}
+	m.OpLogState.SelectedOpID.Set(op.ID)
+	m.OpLogState.CompareFromOpID.Set("")
+	m.OpLogState.DetailMode.Set(oplog.DetailModeShow)
+	m.loadOpShow(op.ID, m.OpLogState.ShowPatch.Peek())
+
+	ops := m.OpLogState.Ops.Peek()
+	if len(ops) > 0 && op.ID == ops[0].ID {
+		m.ExitAtOp()
+		return
+	}
+	m.EnterAtOp(op.ID)
+}
+
+func (m *Model) loadOpShow(opID string, patch bool) {
+	if m.svc == nil || m.OpLogState == nil || opID == "" {
+		return
+	}
+	if m.cancelOpDetail != nil {
+		m.cancelOpDetail()
+	}
+	m.opDetailSeq++
+	seq := m.opDetailSeq
+	m.OpLogState.DetailLoading.Set(true)
+	m.OpLogState.DetailErr.Set("")
+	m.cancelOpDetail = m.svc.OpShow(opID, patch, func(out string, err error) {
+		m.dispatch(func() {
+			if m.opDetailSeq != seq || m.OpLogState == nil {
+				return
+			}
+			m.OpLogState.DetailLoading.Set(false)
+			if err != nil {
+				m.OpLogState.DetailErr.Set(err.Error())
+				return
+			}
+			m.OpLogState.DetailErr.Set("")
+			m.OpLogState.DetailText.Set(out)
+		})
+	})
+}
+
+func (m *Model) loadOpDiff(fromOp, toOp string, patch bool) {
+	if m.svc == nil || m.OpLogState == nil || fromOp == "" || toOp == "" {
+		return
+	}
+	if m.cancelOpDetail != nil {
+		m.cancelOpDetail()
+	}
+	m.opDetailSeq++
+	seq := m.opDetailSeq
+	m.OpLogState.CompareFromOpID.Set(fromOp)
+	m.OpLogState.DetailMode.Set(oplog.DetailModeDiff)
+	m.OpLogState.DetailLoading.Set(true)
+	m.OpLogState.DetailErr.Set("")
+	m.cancelOpDetail = m.svc.OpDiff(fromOp, toOp, patch, func(out string, err error) {
+		m.dispatch(func() {
+			if m.opDetailSeq != seq || m.OpLogState == nil {
+				return
+			}
+			m.OpLogState.DetailLoading.Set(false)
+			if err != nil {
+				m.OpLogState.DetailErr.Set(err.Error())
+				return
+			}
+			m.OpLogState.DetailErr.Set("")
+			m.OpLogState.DetailText.Set(out)
+		})
+	})
+}
+
+// EnterAtOp switches the workspace into read-only --at-op historical preview mode for opID.
+func (m *Model) EnterAtOp(opID string) {
+	opID = strings.TrimSpace(opID)
+	if m.svc == nil || opID == "" {
+		return
+	}
+	m.svc.SetAtOp(opID)
+	m.AtOpID.Set(opID)
+	if m.OpLogState != nil {
+		m.OpLogState.ActiveAtOpID.Set(opID)
+	}
+	if m.DescribeState != nil {
+		m.DescribeState.BindRevision(m.Revision.Peek(), true)
+	}
+	m.pendingWCSelect = true
+	m.selectedChangeID = ""
+	m.SelectedCommitID.Set("")
+	m.Refresh()
+}
+
+// ExitAtOp returns from --at-op read-only preview back to the live repository head.
+func (m *Model) ExitAtOp() {
+	if m.svc == nil {
+		return
+	}
+	wasAtOp := m.svc.AtOp() != "" || (m.AtOpID != nil && m.AtOpID.Peek() != "")
+	m.svc.SetAtOp("")
+	if m.AtOpID != nil {
+		m.AtOpID.Set("")
+	}
+	if m.OpLogState != nil {
+		m.OpLogState.ActiveAtOpID.Set("")
+	}
+	if !wasAtOp {
+		return
+	}
+	if m.DescribeState != nil {
+		m.DescribeState.BindRevision(m.Revision.Peek(), false)
+	}
+	m.pendingWCSelect = true
+	m.selectedChangeID = ""
+	m.SelectedCommitID.Set("")
+	m.Refresh()
+}
+
+// ConfirmOpRestore opens an AlertDialog confirming `jj op restore <opID>`.
+func (m *Model) ConfirmOpRestore(op jj.OpEntry) {
+	if m.svc == nil || op.ID == "" {
+		return
+	}
+	m.opRestoreTargetID = op.ID
+	desc := strings.TrimSpace(op.Description)
+	if desc == "" {
+		desc = "(operation)"
+	}
+	m.opRestoreDialogMsg.Set(fmt.Sprintf("Restore repository to operation %s (%s)?\nThis creates a new operation matching that state and can be reversed with Undo.", oplog.ShortOpID(op.ID), desc))
+	m.opRestoreDialogOpen.Set(true)
+}
+
+func (m *Model) executeOpRestore(opID string) {
+	if m.svc == nil || opID == "" {
+		return
+	}
+	m.svc.SetAtOp("")
+	if m.AtOpID != nil {
+		m.AtOpID.Set("")
+	}
+	if m.OpLogState != nil {
+		m.OpLogState.ActiveAtOpID.Set("")
+	}
+	m.pendingWCSelect = true
+	m.selectedChangeID = ""
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Restore op " + oplog.ShortOpID(opID),
+		Args:     jj.OpRestoreArgs(opID),
+		Undoable: true,
+	}, func(_ repo.WriteResult) {
+		m.pendingWCSelect = true
+		m.selectedChangeID = ""
+		m.SelectedCommitID.Set("")
+		m.RefreshOpLog()
+	})
+}
+
+// ConfirmOpRevert opens an AlertDialog confirming `jj op revert <opID>`.
+func (m *Model) ConfirmOpRevert(op jj.OpEntry) {
+	if m.svc == nil || op.ID == "" {
+		return
+	}
+	m.opRevertTargetID = op.ID
+	desc := strings.TrimSpace(op.Description)
+	if desc == "" {
+		desc = "(operation)"
+	}
+	m.opRevertDialogMsg.Set(fmt.Sprintf("Revert operation %s (%s)?\nThis applies the inverse of that operation as a new operation and can be reversed with Undo.", oplog.ShortOpID(op.ID), desc))
+	m.opRevertDialogOpen.Set(true)
+}
+
+func (m *Model) executeOpRevert(opID string) {
+	if m.svc == nil || opID == "" {
+		return
+	}
+	m.svc.SetAtOp("")
+	if m.AtOpID != nil {
+		m.AtOpID.Set("")
+	}
+	if m.OpLogState != nil {
+		m.OpLogState.ActiveAtOpID.Set("")
+	}
+	m.pendingWCSelect = true
+	m.selectedChangeID = ""
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Revert op " + oplog.ShortOpID(opID),
+		Args:     jj.OpRevertArgs(opID),
+		Undoable: true,
+	}, func(_ repo.WriteResult) {
+		m.pendingWCSelect = true
+		m.selectedChangeID = ""
+		m.SelectedCommitID.Set("")
+		m.RefreshOpLog()
+	})
 }
 
 // OpenFetch loads configured remotes/bookmarks and opens the Remotes modal in Fetch mode.
@@ -2018,7 +2424,7 @@ func (m *Model) ExecuteRebase(mode jj.RebaseMode, sources []string, destKind int
 
 // HandleDropRevisions confirms (when >1 revision or squash) and runs a drag-and-drop rebase or squash.
 func (m *Model) HandleDropRevisions(sourceIDs []string, targetCommitID string, zone logview.DropZone, action logview.DropAction) {
-	if m.svc == nil || len(sourceIDs) == 0 || targetCommitID == "" || slices.Contains(sourceIDs, targetCommitID) {
+	if m.svc == nil || len(sourceIDs) == 0 || targetCommitID == "" || slices.Contains(sourceIDs, targetCommitID) || m.isReadOnlyState() {
 		return
 	}
 	if len(sourceIDs) > 1 || action == logview.DropSquash {
@@ -2073,7 +2479,7 @@ func (m *Model) executeDrop(sourceIDs []string, targetCommitID string, zone logv
 
 // OpenDivergence loads all copies of changeID and opens the divergence triage modal.
 func (m *Model) OpenDivergence(changeID, preferredCommitID string) {
-	if m.svc == nil || m.DivergenceState == nil || changeID == "" {
+	if m.svc == nil || m.DivergenceState == nil || changeID == "" || m.isReadOnlyState() {
 		return
 	}
 	m.divOpenSeq++
@@ -2146,7 +2552,7 @@ func (m *Model) SetBookmark(name, rev string) {
 // ConfirmMoveBookmark opens an explicit confirmation dialog before moving name
 // to toRev (backwards/sideways moves emit a Jujutsu warning).
 func (m *Model) ConfirmMoveBookmark(name, toRev string) {
-	if m.svc == nil || name == "" || toRev == "" {
+	if m.svc == nil || name == "" || toRev == "" || m.isReadOnlyState() {
 		return
 	}
 	short := toRev
@@ -2236,6 +2642,12 @@ func (m *Model) Undo() {
 	if m.svc == nil {
 		return
 	}
+	if m.isReadOnlyState() {
+		if m.Toasts != nil {
+			m.Toasts.Push("Undo disabled in read-only --at-op mode", toast.SeverityWarn, "", nil)
+		}
+		return
+	}
 	op := repo.WriteOp{
 		Label: "Undo",
 		Args:  jj.UndoArgs(),
@@ -2255,7 +2667,12 @@ func (m *Model) Undo() {
 					m.Redo()
 				})
 			}
+			m.pendingWCSelect = true
+			m.selectedChangeID = ""
 			m.Refresh()
+			if m.OpLogOpen != nil && m.OpLogOpen.Peek() {
+				m.RefreshOpLog()
+			}
 		})
 	}()
 }
@@ -2263,6 +2680,12 @@ func (m *Model) Undo() {
 // Redo executes `jj redo` on the repository write queue and shows an Undo toast.
 func (m *Model) Redo() {
 	if m.svc == nil {
+		return
+	}
+	if m.isReadOnlyState() {
+		if m.Toasts != nil {
+			m.Toasts.Push("Redo disabled in read-only --at-op mode", toast.SeverityWarn, "", nil)
+		}
 		return
 	}
 	op := repo.WriteOp{
@@ -2284,13 +2707,24 @@ func (m *Model) Redo() {
 					m.Undo()
 				})
 			}
+			m.pendingWCSelect = true
+			m.selectedChangeID = ""
 			m.Refresh()
+			if m.OpLogOpen != nil && m.OpLogOpen.Peek() {
+				m.RefreshOpLog()
+			}
 		})
 	}()
 }
 
 // Close releases background repository services, toast timers, and watchers.
 func (m *Model) Close() {
+	if m.cancelOpList != nil {
+		m.cancelOpList()
+	}
+	if m.cancelOpDetail != nil {
+		m.cancelOpDetail()
+	}
 	if m.cancel != nil {
 		m.cancel()
 	}
@@ -2446,6 +2880,7 @@ func (m *Model) paletteItems() []command.Item {
 	b := m.Revision.Get()
 	hasSel := b != nil
 	isWC := b != nil && b.Details.WC
+	ro := m.isReadOnlyAtOp()
 
 	layoutLabel := "Switch Diff to Split View"
 	if m.DiffLayout.Get() == editor.DiffSplit {
@@ -2454,6 +2889,10 @@ func (m *Model) paletteItems() []command.Item {
 	cmdLogLabel := "Show Command Log Drawer"
 	if m.CmdLogOpen.Get() {
 		cmdLogLabel = "Hide Command Log Drawer"
+	}
+	opLogLabel := "Show Operation Log Drawer"
+	if m.OpLogOpen != nil && m.OpLogOpen.Get() {
+		opLogLabel = "Hide Operation Log Drawer"
 	}
 	rawLabel := "Show Raw Graph Gutter"
 	if m.ShowRawGraph.Get() {
@@ -2464,33 +2903,35 @@ func (m *Model) paletteItems() []command.Item {
 		gitLabel = "Hide Colocated @git Bookmarks"
 	}
 
-	canEdit := m.DescribeState != nil && m.DescribeState.CanEdit.Get()
-	canCommit := m.DescribeState != nil && m.DescribeState.CanCommit.Get()
+	canEdit := !ro && m.DescribeState != nil && m.DescribeState.CanEdit.Get()
+	canCommit := !ro && m.DescribeState != nil && m.DescribeState.CanCommit.Get()
 
 	items := []command.Item{
 		{ID: "refresh", Title: "Refresh Repository Log", Keywords: "reload sync", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyR}},
 		{ID: "describe-save", Title: "Save Revision Description", Keywords: "describe save commit message", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyS}, Disabled: !canEdit},
 		{ID: "commit-wc", Title: "Commit Working Copy (@)", Keywords: "commit working copy save", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyEnter}, Disabled: !canCommit},
-		{ID: "undo", Title: "Undo Last Operation", Keywords: "undo revert op", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyZ}},
-		{ID: "redo", Title: "Redo Undone Operation", Keywords: "redo op", Shortcut: ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyZ}},
+		{ID: "undo", Title: "Undo Last Operation", Keywords: "undo revert op", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyZ}, Disabled: ro},
+		{ID: "redo", Title: "Redo Undone Operation", Keywords: "redo op", Shortcut: ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyZ}, Disabled: ro},
 		{ID: "focus-revset", Title: "Focus Revset Filter Bar", Keywords: "search filter revset", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyF}},
 		{ID: "jump-wc", Title: "Jump to Working Copy (@)", Keywords: "working copy current @"},
 		{ID: "toggle-diff", Title: layoutLabel, Keywords: "unified split diff", Shortcut: ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyD}},
 		{ID: "toggle-cmdlog", Title: cmdLogLabel, Keywords: "command log cli", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyL}},
+		{ID: "toggle-oplog", Title: opLogLabel, Keywords: "operation log history time travel at-op restore revert", Shortcut: ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyO}},
+		{ID: "exit-at-op", Title: "Return to Present (Exit --at-op Preview)", Keywords: "at-op exit read-only present", Disabled: !ro},
 		{ID: "toggle-raw-graph", Title: rawLabel, Keywords: "graph unicode debug"},
 		{ID: "toggle-git-remote", Title: gitLabel, Keywords: "colocated git bookmark remote"},
 		{ID: "copy-change", Title: "Copy Selected Change ID", Keywords: "clipboard change id", Disabled: !hasSel},
 		{ID: "copy-commit", Title: "Copy Selected Commit ID", Keywords: "clipboard commit sha id", Disabled: !hasSel},
 		{ID: "compare-wc", Title: "Compare Selected Revision with @", Keywords: "diff interdiff compare", Disabled: !hasSel || isWC},
-		{ID: "rebase", Title: "Rebase Selected Revision(s)…", Keywords: "rebase move onto after before", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable},
-		{ID: "split", Title: "Divide / Partition Commit…", Keywords: "interactive hunk commit split", Shortcut: ui.KeyShortcut{Mods: ui.Shift, Key: ui.KeyS}, Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable},
-		{ID: "squash-interactive", Title: "Squash Revision Interactively…", Keywords: "squash interactive tool", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable || len(b.Details.Parents) == 0},
-		{ID: "restore-interactive", Title: "Restore Revision Interactively…", Keywords: "restore revert interactive tool", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable || len(b.Details.Parents) == 0},
-		{ID: "diffedit", Title: "Diff Edit Revision…", Keywords: "diffedit touch up hunk", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable},
-		{ID: "resolve", Title: "Resolve Conflicts…", Keywords: "conflict merge resolve", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable || !b.Details.Conflict},
-		{ID: "git-fetch", Title: "Git Fetch from Remote…", Keywords: "fetch remote pull sync", Disabled: m.isReadOnlyAtOp()},
-		{ID: "git-push", Title: "Git Push to Remote…", Keywords: "push remote publish bookmark", Disabled: m.isReadOnlyAtOp()},
-		{ID: "update-stale", Title: "Update Stale Working Copy", Keywords: "workspace stale recover", Disabled: m.StaleWarning.Get() == ""},
+		{ID: "rebase", Title: "Rebase Selected Revision(s)…", Keywords: "rebase move onto after before", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable},
+		{ID: "split", Title: "Divide / Partition Commit…", Keywords: "interactive hunk commit split", Shortcut: ui.KeyShortcut{Mods: ui.Shift, Key: ui.KeyS}, Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable},
+		{ID: "squash-interactive", Title: "Squash Revision Interactively…", Keywords: "squash interactive tool", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable || len(b.Details.Parents) == 0},
+		{ID: "restore-interactive", Title: "Restore Revision Interactively…", Keywords: "restore revert interactive tool", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable || len(b.Details.Parents) == 0},
+		{ID: "diffedit", Title: "Diff Edit Revision…", Keywords: "diffedit touch up hunk", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable},
+		{ID: "resolve", Title: "Resolve Conflicts…", Keywords: "conflict merge resolve", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable || !b.Details.Conflict},
+		{ID: "git-fetch", Title: "Git Fetch from Remote…", Keywords: "fetch remote pull sync", Disabled: ro},
+		{ID: "git-push", Title: "Git Push to Remote…", Keywords: "push remote publish bookmark", Disabled: ro},
+		{ID: "update-stale", Title: "Update Stale Working Copy", Keywords: "workspace stale recover", Disabled: ro || m.StaleWarning.Get() == ""},
 		{ID: "open-repo", Title: "Open Repository…", Keywords: "workspace switch window", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyO}, Disabled: m.OnOpenRepoDialog == nil},
 	}
 
@@ -2514,11 +2955,11 @@ func (m *Model) runCommand(id string) {
 	case "refresh":
 		m.Refresh()
 	case "describe-save":
-		if m.DescribeState != nil {
+		if !m.isReadOnlyState() && m.DescribeState != nil {
 			m.DescribeState.SaveDescribe()
 		}
 	case "commit-wc":
-		if m.DescribeState != nil {
+		if !m.isReadOnlyState() && m.DescribeState != nil {
 			m.DescribeState.Commit()
 		}
 	case "undo":
@@ -2540,6 +2981,10 @@ func (m *Model) runCommand(id string) {
 		m.ToggleDiffLayout()
 	case "toggle-cmdlog":
 		m.ToggleCmdLog()
+	case "toggle-oplog":
+		m.ToggleOpLog()
+	case "exit-at-op":
+		m.ExitAtOp()
 	case "toggle-raw-graph":
 		m.ToggleRawGraph()
 	case "toggle-git-remote":

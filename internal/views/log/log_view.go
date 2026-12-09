@@ -104,6 +104,11 @@ type State struct {
 	HoverCommand      *ui.Signal[string]
 	OnDropRevisions   func(sourceIDs []string, targetCommitID string, zone DropZone, action DropAction)
 	OnDropBookmark    func(bookmarkName, targetCommitID string)
+	ReadOnly          func() bool
+}
+
+func isReadOnly(st *State) bool {
+	return st != nil && st.ReadOnly != nil && st.ReadOnly()
 }
 
 // AccessibleRowLabel builds a screen-reader label describing change/commit ID,
@@ -272,7 +277,11 @@ func View(st *State) {
 			if ui.Current().FocusTakesText() {
 				return false
 			}
+			ro := isReadOnly(st)
 			if e.Key == ui.KeyR && e.Mods == ui.Shift {
+				if ro {
+					return true
+				}
 				if it, ok := selectedItem(st); ok && st.OnOpenRebase != nil {
 					sel := selectedRows(st, it.Row)
 					if !anyRoot(sel) && !anyImmutable(sel) {
@@ -283,6 +292,9 @@ func View(st *State) {
 				return false
 			}
 			if e.Key == ui.KeyS && e.Mods == ui.Shift {
+				if ro {
+					return true
+				}
 				if it, ok := selectedItem(st); ok && !it.Row.IsRoot() && !it.Row.Immutable && st.OnSplit != nil {
 					st.OnSplit(it.Row)
 					return true
@@ -308,16 +320,25 @@ func View(st *State) {
 				jumpToWorkingCopy(st)
 				return true
 			case ui.KeyN:
+				if ro {
+					return true
+				}
 				if it, ok := selectedItem(st); ok && st.OnNewChild != nil {
 					st.OnNewChild(it.Key())
 					return true
 				}
 			case ui.KeyE:
+				if ro {
+					return true
+				}
 				if it, ok := selectedItem(st); ok && !it.Row.IsRoot() && st.OnEdit != nil {
 					st.OnEdit(it.Row)
 					return true
 				}
 			case ui.KeyA:
+				if ro {
+					return true
+				}
 				if it, ok := selectedItem(st); ok && st.OnAbandon != nil {
 					sel := selectedRows(st, it.Row)
 					if !anyRoot(sel) && !anyImmutable(sel) {
@@ -326,6 +347,9 @@ func View(st *State) {
 					}
 				}
 			case ui.KeyD:
+				if ro {
+					return true
+				}
 				if it, ok := selectedItem(st); ok && st.OnDuplicate != nil {
 					sel := selectedRows(st, it.Row)
 					if !anyRoot(sel) {
@@ -334,6 +358,9 @@ func View(st *State) {
 					}
 				}
 			case ui.KeyS:
+				if ro {
+					return true
+				}
 				if it, ok := selectedItem(st); ok && !it.Row.IsRoot() && !it.Row.Immutable && len(it.Row.Parents) > 0 && st.OnSquashIntoParent != nil {
 					st.OnSquashIntoParent(it.Row)
 					return true
@@ -374,6 +401,7 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 		hasRoot := anyRoot(sel)
 		hasImm := anyImmutable(sel)
 		hasParent := len(row.Parents) > 0
+		ro := isReadOnly(st)
 
 		m.Item("Copy Change ID").OnClick(func() {
 			if st.OnCopyText != nil {
@@ -396,98 +424,98 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 			}
 		})
 		m.Separator()
-		m.Item("New child").Disabled(st.OnNewChild == nil).OnClick(func() {
+		m.Item("New child").Disabled(ro || st.OnNewChild == nil).OnClick(func() {
 			if st.OnNewChild != nil {
 				st.OnNewChild(row.CommitID)
 			}
 		})
-		m.Item("New merge").Disabled(!multi || st.OnNewMerge == nil).OnClick(func() {
+		m.Item("New merge").Disabled(ro || !multi || st.OnNewMerge == nil).OnClick(func() {
 			if st.OnNewMerge != nil {
 				st.OnNewMerge(ids)
 			}
 		})
-		m.Item("New after").Disabled(isRoot || st.OnNewAfter == nil).OnClick(func() {
+		m.Item("New after").Disabled(ro || isRoot || st.OnNewAfter == nil).OnClick(func() {
 			if st.OnNewAfter != nil {
 				st.OnNewAfter(row.CommitID)
 			}
 		})
-		m.Item("New before").Disabled(isRoot || st.OnNewBefore == nil).OnClick(func() {
+		m.Item("New before").Disabled(ro || isRoot || st.OnNewBefore == nil).OnClick(func() {
 			if st.OnNewBefore != nil {
 				st.OnNewBefore(row.CommitID)
 			}
 		})
 		m.Separator()
-		m.Item("Edit").Disabled(isRoot || st.OnEdit == nil).OnClick(func() {
+		m.Item("Edit").Disabled(ro || isRoot || st.OnEdit == nil).OnClick(func() {
 			if st.OnEdit != nil {
 				st.OnEdit(row)
 			}
 		})
-		m.Item("Abandon").Danger().Disabled(hasRoot || hasImm || st.OnAbandon == nil).OnClick(func() {
+		m.Item("Abandon").Danger().Disabled(ro || hasRoot || hasImm || st.OnAbandon == nil).OnClick(func() {
 			if st.OnAbandon != nil {
 				st.OnAbandon(sel, len(sel) > 1)
 			}
 		})
-		m.Item("Duplicate").Disabled(hasRoot || st.OnDuplicate == nil).OnClick(func() {
+		m.Item("Duplicate").Disabled(ro || hasRoot || st.OnDuplicate == nil).OnClick(func() {
 			if st.OnDuplicate != nil {
 				st.OnDuplicate(ids)
 			}
 		})
-		m.Item("Revert").Disabled(hasRoot || st.OnRevert == nil).OnClick(func() {
+		m.Item("Revert").Disabled(ro || hasRoot || st.OnRevert == nil).OnClick(func() {
 			if st.OnRevert != nil {
 				st.OnRevert(ids)
 			}
 		})
-		m.Item("Restore from parent…").Disabled(isRoot || row.Immutable || !hasParent || st.OnRestoreFromParent == nil).OnClick(func() {
+		m.Item("Restore from parent…").Disabled(ro || isRoot || row.Immutable || !hasParent || st.OnRestoreFromParent == nil).OnClick(func() {
 			if st.OnRestoreFromParent != nil {
 				st.OnRestoreFromParent(row)
 			}
 		})
-		m.Item("Parallelize").Disabled(!multi || hasRoot || hasImm || st.OnParallelize == nil).OnClick(func() {
+		m.Item("Parallelize").Disabled(ro || !multi || hasRoot || hasImm || st.OnParallelize == nil).OnClick(func() {
 			if st.OnParallelize != nil {
 				st.OnParallelize(ids)
 			}
 		})
-		m.Item("Simplify parents").Disabled(hasRoot || hasImm || st.OnSimplifyParents == nil).OnClick(func() {
+		m.Item("Simplify parents").Disabled(ro || hasRoot || hasImm || st.OnSimplifyParents == nil).OnClick(func() {
 			if st.OnSimplifyParents != nil {
 				st.OnSimplifyParents(ids)
 			}
 		})
-		m.Item("Squash into parent").Disabled(isRoot || row.Immutable || !hasParent || st.OnSquashIntoParent == nil).OnClick(func() {
+		m.Item("Squash into parent").Disabled(ro || isRoot || row.Immutable || !hasParent || st.OnSquashIntoParent == nil).OnClick(func() {
 			if st.OnSquashIntoParent != nil {
 				st.OnSquashIntoParent(row)
 			}
 		})
-		m.Item("Split…").Disabled(isRoot || row.Immutable || st.OnSplit == nil).OnClick(func() {
+		m.Item("Split…").Disabled(ro || isRoot || row.Immutable || st.OnSplit == nil).OnClick(func() {
 			if st.OnSplit != nil {
 				st.OnSplit(row)
 			}
 		})
-		m.Item("Squash interactively…").Disabled(isRoot || row.Immutable || !hasParent || st.OnSquashInteractive == nil).OnClick(func() {
+		m.Item("Squash interactively…").Disabled(ro || isRoot || row.Immutable || !hasParent || st.OnSquashInteractive == nil).OnClick(func() {
 			if st.OnSquashInteractive != nil {
 				st.OnSquashInteractive(row)
 			}
 		})
-		m.Item("Restore interactively…").Disabled(isRoot || row.Immutable || !hasParent || st.OnRestoreInteractive == nil).OnClick(func() {
+		m.Item("Restore interactively…").Disabled(ro || isRoot || row.Immutable || !hasParent || st.OnRestoreInteractive == nil).OnClick(func() {
 			if st.OnRestoreInteractive != nil {
 				st.OnRestoreInteractive(row)
 			}
 		})
-		m.Item("Diff edit…").Disabled(isRoot || row.Immutable || st.OnDiffEdit == nil).OnClick(func() {
+		m.Item("Diff edit…").Disabled(ro || isRoot || row.Immutable || st.OnDiffEdit == nil).OnClick(func() {
 			if st.OnDiffEdit != nil {
 				st.OnDiffEdit(row)
 			}
 		})
-		m.Item("Rebase…").Disabled(hasRoot || hasImm || st.OnOpenRebase == nil).OnClick(func() {
+		m.Item("Rebase…").Disabled(ro || hasRoot || hasImm || st.OnOpenRebase == nil).OnClick(func() {
 			if st.OnOpenRebase != nil {
 				st.OnOpenRebase(ids)
 			}
 		})
-		m.Item("Resolve divergence…").Disabled(!row.Divergent || st.OnResolveDivergence == nil).OnClick(func() {
+		m.Item("Resolve divergence…").Disabled(ro || !row.Divergent || st.OnResolveDivergence == nil).OnClick(func() {
 			if st.OnResolveDivergence != nil {
 				st.OnResolveDivergence(row.ChangeID, row.CommitID)
 			}
 		})
-		m.Item("Resolve conflicts…").Disabled(!row.Conflict || isRoot || row.Immutable || st.OnResolveConflicts == nil).OnClick(func() {
+		m.Item("Resolve conflicts…").Disabled(ro || !row.Conflict || isRoot || row.Immutable || st.OnResolveConflicts == nil).OnClick(func() {
 			if st.OnResolveConflicts != nil {
 				st.OnResolveConflicts(row)
 			}
@@ -651,7 +679,7 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 			clearHoverFor(st, targetCommitID)
 		}
 	}).OnDragMove(func(v DragPayload, at ui.Point) {
-		if len(v.CommitIDs) == 0 || slices.Contains(v.CommitIDs, targetCommitID) {
+		if isReadOnly(st) || len(v.CommitIDs) == 0 || slices.Contains(v.CommitIDs, targetCommitID) {
 			clearHoverFor(st, targetCommitID)
 			return
 		}
@@ -666,7 +694,7 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 		setHover(st, targetCommitID, zone, FormatDropCommand(v, targetCommitID, dragID, zone, action))
 	}).OnDrop(func(v DragPayload, at ui.Point) {
 		clearHover(st)
-		if len(v.CommitIDs) == 0 || slices.Contains(v.CommitIDs, targetCommitID) {
+		if isReadOnly(st) || len(v.CommitIDs) == 0 || slices.Contains(v.CommitIDs, targetCommitID) {
 			return
 		}
 		mods := ui.Current().Modifiers()
@@ -680,7 +708,7 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 			st.OnDropRevisions(slices.Clone(v.CommitIDs), targetCommitID, zone, action)
 		}
 	}).OnDragOver(func(v bookmarks.DragPayload, over bool) {
-		if over && !isRoot && v.Name != "" {
+		if !isReadOnly(st) && over && !isRoot && v.Name != "" {
 			setHover(st, targetCommitID, ZoneOnto, fmt.Sprintf("jj bookmark move -t %s -- %s", dragID, v.Name))
 			return
 		}
@@ -689,6 +717,9 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 		}
 	}).OnDrop(func(v bookmarks.DragPayload, _ ui.Point) {
 		clearHover(st)
+		if isReadOnly(st) {
+			return
+		}
 		if !isRoot && v.Name != "" && st.OnDropBookmark != nil {
 			st.OnDropBookmark(v.Name, targetCommitID)
 		}
