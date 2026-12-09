@@ -791,3 +791,126 @@ func TestE2E_M3_InteractiveHunkPickerFlows(t *testing.T) {
 		}
 	})
 }
+
+func TestE2E_M3_SplitMultiSectionEditorAndCancel(t *testing.T) {
+	clienteBin := buildClienteBin(t)
+
+	t.Run("split_two_sections_multiline", func(t *testing.T) {
+		h := newM3UITest(t, clienteBin, func(jjBin, repoDir string) {
+			mustWriteFile(t, filepath.Join(repoDir, "alpha.txt"), "a1\n")
+			mustWriteFile(t, filepath.Join(repoDir, "beta.txt"), "b1\n")
+			runRawJJ(t, jjBin, repoDir, "commit", "-m", "base")
+			mustWriteFile(t, filepath.Join(repoDir, "alpha.txt"), "a2\n")
+			mustWriteFile(t, filepath.Join(repoDir, "beta.txt"), "b2\n")
+			runRawJJ(t, jjBin, repoDir, "describe", "-m", "original commit")
+		})
+
+		prev := writeOpCount(h.model)
+		h.model.SplitRevision(currentWCRow(t, h.model), "")
+
+		waitUIE2E(t, h.tt, "hunk picker open for split editor flow", func() bool {
+			_, ok := h.tt.Find("Include beta.txt")
+			return h.model.HunkPicker.Open.Peek() && ok
+		})
+		if err := h.tt.Click("Include beta.txt"); err != nil {
+			t.Fatalf("Click Include beta.txt: %v", err)
+		}
+		if err := h.tt.Click("Apply"); err != nil {
+			t.Fatalf("Click Apply: %v", err)
+		}
+
+		waitUIE2E(t, h.tt, "multi-section msg editor open", func() bool {
+			return h.model.MsgEditor.Open.Peek() &&
+				len(h.model.MsgEditor.Editors) == 2 &&
+				h.model.MsgEditor.Doc != nil &&
+				len(h.model.MsgEditor.Doc.Sections) == 2
+		})
+
+		h.model.MsgEditor.Editors[0].Buffer.Reset("first split header\n\nfirst split body")
+		h.tt.Frame()
+
+		tab2Title := h.model.MsgEditor.Doc.Sections[1].Title(1)
+		if err := h.tt.Click(tab2Title); err != nil {
+			t.Fatalf("Click tab %q: %v", tab2Title, err)
+		}
+		h.tt.Frame()
+		h.model.MsgEditor.Editors[1].Buffer.Reset("second split header\n\nsecond split body")
+		h.tt.Frame()
+
+		if err := h.tt.Click("Save"); err != nil {
+			t.Fatalf("Click Save in MsgEditor: %v", err)
+		}
+		waitUIE2E(t, h.tt, "split with editor finished", func() bool {
+			return !h.model.MsgEditor.Open.Peek() &&
+				!h.model.HunkPicker.Open.Peek() &&
+				writeOpCount(h.model) > prev &&
+				!h.model.LoadingLog.Peek() &&
+				!h.model.LoadingRev.Peek()
+		})
+
+		descFirst := strings.TrimSpace(runRawJJ(t, h.jjBin, h.repoDir, "log", "--ignore-working-copy", "--no-graph", "-r", "@-", "-T", "description"))
+		wantFirst := "first split header\n\nfirst split body"
+		if descFirst != wantFirst {
+			t.Fatalf("@- description mismatch:\ngot:  %q\nwant: %q", descFirst, wantFirst)
+		}
+		descSecond := strings.TrimSpace(runRawJJ(t, h.jjBin, h.repoDir, "log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "description"))
+		wantSecond := "second split header\n\nsecond split body"
+		if descSecond != wantSecond {
+			t.Fatalf("@ description mismatch:\ngot:  %q\nwant: %q", descSecond, wantSecond)
+		}
+		if got := runRawJJ(t, h.jjBin, h.repoDir, "file", "show", "--ignore-working-copy", "-r", "@-", jj.FilesetRootFile("alpha.txt")); got != "a2\n" {
+			t.Fatalf("@- alpha.txt = %q, want %q", got, "a2\n")
+		}
+		if got := runRawJJ(t, h.jjBin, h.repoDir, "file", "show", "--ignore-working-copy", "-r", "@-", jj.FilesetRootFile("beta.txt")); got != "b1\n" {
+			t.Fatalf("@- beta.txt = %q, want %q", got, "b1\n")
+		}
+		if u := h.tt.Untracked(); len(u) != 0 {
+			t.Fatalf("untracked UI elements after multi-section editor split: %v", u)
+		}
+	})
+
+	t.Run("split_editor_cancel_zero_ops", func(t *testing.T) {
+		h := newM3UITest(t, clienteBin, func(jjBin, repoDir string) {
+			mustWriteFile(t, filepath.Join(repoDir, "alpha.txt"), "a1\n")
+			mustWriteFile(t, filepath.Join(repoDir, "beta.txt"), "b1\n")
+			runRawJJ(t, jjBin, repoDir, "commit", "-m", "base")
+			mustWriteFile(t, filepath.Join(repoDir, "alpha.txt"), "a2\n")
+			mustWriteFile(t, filepath.Join(repoDir, "beta.txt"), "b2\n")
+		})
+
+		_, opBefore := h.svc.RefreshMetadata(t.Context())
+		prev := writeOpCount(h.model)
+		h.model.SplitRevision(currentWCRow(t, h.model), "")
+
+		waitUIE2E(t, h.tt, "hunk picker open for editor cancel", func() bool {
+			_, ok := h.tt.Find("Include beta.txt")
+			return h.model.HunkPicker.Open.Peek() && ok
+		})
+		if err := h.tt.Click("Include beta.txt"); err != nil {
+			t.Fatalf("Click Include beta.txt: %v", err)
+		}
+		if err := h.tt.Click("Apply"); err != nil {
+			t.Fatalf("Click Apply: %v", err)
+		}
+
+		waitUIE2E(t, h.tt, "msg editor open before cancel", func() bool {
+			return h.model.MsgEditor.Open.Peek() && len(h.model.MsgEditor.Editors) == 2
+		})
+		h.model.MsgEditor.Editors[0].Buffer.Reset("cancelled draft")
+		h.tt.Frame()
+		if err := h.tt.Click("Cancel"); err != nil {
+			t.Fatalf("Click Cancel in MsgEditor: %v", err)
+		}
+		waitUIE2E(t, h.tt, "cancelled split editor done", func() bool {
+			return !h.model.MsgEditor.Open.Peek() && writeOpCount(h.model) > prev
+		})
+
+		_, opAfter := h.svc.RefreshMetadata(t.Context())
+		if opAfter != opBefore {
+			t.Fatalf("expected 0 jj ops on MsgEditor Cancel: before=%q after=%q", opBefore, opAfter)
+		}
+		if u := h.tt.Untracked(); len(u) != 0 {
+			t.Fatalf("untracked UI elements after MsgEditor cancel: %v", u)
+		}
+	})
+}

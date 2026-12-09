@@ -31,6 +31,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/views/divergence"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/hunkpicker"
 	logview "github.com/M1n-74316D65/jj-cliente/internal/views/log"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/msgeditor"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/rebase"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/toast"
 )
@@ -96,6 +97,7 @@ type Model struct {
 	RebaseState     *rebase.State
 	DiffState       *diffview.State
 	HunkPicker      *hunkpicker.State
+	MsgEditor       *msgeditor.State
 
 	OnOpenRepoDialog func()
 	OnCopyOverride   func(string)
@@ -161,6 +163,7 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		ctx:                ctx,
 		cancel:             cancel,
 		HunkPicker:         hunkpicker.NewState(),
+		MsgEditor:          msgeditor.NewState(),
 		Rows:               ui.NewSignalFunc([]logview.LogItem(nil), nil),
 		RawRows:            ui.NewSignalFunc([]jj.LogRow(nil), nil),
 		LogLimit:           ui.NewSignal(defaultLogLimit),
@@ -334,11 +337,7 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 			m.SquashIntoParent(row)
 		},
 		OnSplit: func(row jj.LogRow) {
-			msg := strings.TrimSpace(row.Subject)
-			if msg == "" {
-				msg = "split"
-			}
-			m.SplitRevision(row, msg)
+			m.SplitRevision(row, "")
 		},
 		OnSquashInteractive: func(row jj.LogRow) {
 			m.SquashInteractive(row)
@@ -611,6 +610,7 @@ func (m *Model) View() {
 	divergence.View(m.DivergenceState)
 	rebase.View(m.RebaseState)
 	hunkpicker.View(m.HunkPicker)
+	msgeditor.View(m.MsgEditor)
 	command.Palette(m.Palette, m.paletteItems, m.runCommand)
 	ui.AlertDialog(m.immEditDialogOpen, "Revision is immutable", m.immEditDialogMsg,
 		ui.AlertButton{Label: "Cancel"},
@@ -881,9 +881,19 @@ func (m *Model) RunInteractiveTool(label, title, subtitle string, op repo.WriteO
 		ctx = context.Background()
 	}
 	resCh := m.svc.SubmitInteractive(ctx, op, func(hctx context.Context, req bridge.Request) bridge.Response {
-		if req.Kind != "diffedit" || len(req.Args) < 2 {
+		switch req.Kind {
+		case "diffedit":
+			if len(req.Args) < 2 {
+				return bridge.Response{OK: false, Error: "diffedit requires left and right directories"}
+			}
+		case "editor":
+			if len(req.Args) < 1 {
+				return bridge.Response{OK: false, Error: "editor requires target file path"}
+			}
+		default:
 			return bridge.Response{OK: false, Error: "unsupported interactive tool: " + req.Kind}
 		}
+
 		respCh := make(chan bridge.Response, 1)
 		var sendOnce sync.Once
 		sendResp := func(r bridge.Response) {
@@ -892,24 +902,47 @@ func (m *Model) RunInteractiveTool(label, title, subtitle string, op repo.WriteO
 			})
 		}
 		m.dispatch(func() {
-			if hctx.Err() != nil || m.HunkPicker == nil {
+			if hctx.Err() != nil {
 				sendResp(bridge.Response{OK: false, Error: "bridge cancelled"})
 				return
 			}
-			outputDir := req.Args[1]
-			if len(req.Args) >= 3 && strings.TrimSpace(req.Args[2]) != "" {
-				outputDir = req.Args[2]
-			}
-			if err := m.HunkPicker.LoadWithOutput(title, subtitle, req.Args[0], req.Args[1], outputDir); err != nil {
-				sendResp(bridge.Response{OK: false, Error: err.Error()})
-				return
-			}
-			m.HunkPicker.OnApply = func() error {
-				sendResp(bridge.Response{OK: true})
-				return nil
-			}
-			m.HunkPicker.OnCancel = func() {
-				sendResp(bridge.Response{OK: false, Error: "cancelled by user"})
+			switch req.Kind {
+			case "diffedit":
+				if m.HunkPicker == nil {
+					sendResp(bridge.Response{OK: false, Error: "hunk picker unavailable"})
+					return
+				}
+				outputDir := req.Args[1]
+				if len(req.Args) >= 3 && strings.TrimSpace(req.Args[2]) != "" {
+					outputDir = req.Args[2]
+				}
+				if err := m.HunkPicker.LoadWithOutput(title, subtitle, req.Args[0], req.Args[1], outputDir); err != nil {
+					sendResp(bridge.Response{OK: false, Error: err.Error()})
+					return
+				}
+				m.HunkPicker.OnApply = func() error {
+					sendResp(bridge.Response{OK: true})
+					return nil
+				}
+				m.HunkPicker.OnCancel = func() {
+					sendResp(bridge.Response{OK: false, Error: "cancelled by user"})
+				}
+			case "editor":
+				if m.MsgEditor == nil {
+					sendResp(bridge.Response{OK: false, Error: "message editor unavailable"})
+					return
+				}
+				if err := m.MsgEditor.Load(title, "Edit commit description(s)", req.Args[0]); err != nil {
+					sendResp(bridge.Response{OK: false, Error: err.Error()})
+					return
+				}
+				m.MsgEditor.OnSave = func() error {
+					sendResp(bridge.Response{OK: true})
+					return nil
+				}
+				m.MsgEditor.OnCancel = func() {
+					sendResp(bridge.Response{OK: false, Error: "cancelled by user"})
+				}
 			}
 		})
 		select {
@@ -919,6 +952,9 @@ func (m *Model) RunInteractiveTool(label, title, subtitle string, op repo.WriteO
 			m.dispatch(func() {
 				if m.HunkPicker != nil {
 					m.HunkPicker.Close()
+				}
+				if m.MsgEditor != nil {
+					m.MsgEditor.Close()
 				}
 			})
 			return bridge.Response{OK: false, Error: "bridge cancelled"}
@@ -1761,6 +1797,9 @@ func (m *Model) Close() {
 	if m.HunkPicker != nil {
 		m.HunkPicker.Close()
 	}
+	if m.MsgEditor != nil {
+		m.MsgEditor.Close()
+	}
 	if m.Toasts != nil {
 		m.Toasts.Close()
 	}
@@ -2024,11 +2063,7 @@ func (m *Model) runCommand(id string) {
 		}
 	case "split":
 		if row, ok := m.selectedLogRow(); ok {
-			msg := strings.TrimSpace(row.Subject)
-			if msg == "" {
-				msg = "split"
-			}
-			m.SplitRevision(row, msg)
+			m.SplitRevision(row, "")
 		}
 	case "squash-interactive":
 		if row, ok := m.selectedLogRow(); ok {
