@@ -11,6 +11,7 @@ import (
 
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/describe"
 )
 
 // View renders commit details for the currently selected revision.
@@ -20,6 +21,7 @@ func View(
 	errSig *ui.Signal[string],
 	onCopy func(string),
 	onSelectCommit func(string),
+	descState *describe.State,
 ) {
 	ui.Column().Style(
 		s.Width(s.Fill),
@@ -151,6 +153,10 @@ func View(
 				})
 			}
 
+			if descState != nil {
+				return
+			}
+
 			desc := strings.TrimRight(d.Description, "\r\n")
 			if desc == "" {
 				desc = "(no description set)"
@@ -166,5 +172,9 @@ func View(
 				s.Overflow(s.Scroll),
 			).Selectable()
 		})
+
+		if descState != nil {
+			describe.View(descState)
+		}
 	})
 }

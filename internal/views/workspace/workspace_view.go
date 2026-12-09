@@ -21,6 +21,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/cmdlog"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/describe"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/details"
 	diffview "github.com/M1n-74316D65/jj-cliente/internal/views/diff"
 	logview "github.com/M1n-74316D65/jj-cliente/internal/views/log"
@@ -78,14 +79,18 @@ type Model struct {
 	Toasts  *toast.State
 	Palette *command.State
 
-	LogState  *logview.State
-	DiffState *diffview.State
+	LogState      *logview.State
+	DescribeState *describe.State
+	DiffState     *diffview.State
 
 	OnOpenRepoDialog func()
 	OnCopyOverride   func(string)
 
-	lastStatusCtx *ui.Context
-	activated     *ui.Signal[string]
+	lastStatusCtx    *ui.Context
+	activated        *ui.Signal[string]
+	selectedChangeID string
+	staleCommitID    string
+	pendingWCSelect  bool
 }
 
 // NewModel creates a Workspace Model bound to svc and prefs.
@@ -140,6 +145,13 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		activated:        ui.NewSignal(""),
 	}
 	m.Toasts = toast.NewState(toast.DefaultAutoHide, m.dispatch)
+	m.DescribeState = describe.NewState()
+	m.DescribeState.OnDescribe = func(commitID, text string) {
+		m.DescribeRevision(commitID, text)
+	}
+	m.DescribeState.OnCommit = func(msg string) {
+		m.CommitWorkingCopy(msg)
+	}
 
 	m.LogState = &logview.State{
 		Items:            m.Rows,
@@ -259,6 +271,16 @@ func (m *Model) View() {
 			m.Redo()
 		}
 	})
+	ui.Shortcut(ui.Cmd, ui.KeyS, func() {
+		if !ui.Current().FocusTakesText() && m.DescribeState != nil {
+			m.DescribeState.SaveDescribe()
+		}
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyEnter, func() {
+		if !ui.Current().FocusTakesText() && m.DescribeState != nil {
+			m.DescribeState.Commit()
+		}
+	})
 
 	ui.OnCleanup(func() {
 		m.Close()
@@ -372,7 +394,7 @@ func (m *Model) View() {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 				details.View(m.Revision, m.LoadingRev, m.RevError, m.copyText, func(targetID string) {
 					m.SelectedCommitID.Set(targetID)
-				})
+				}, m.DescribeState)
 				diffview.View(m.DiffState)
 			})
 		}).Limits(ui.SplitLimits{
@@ -612,12 +634,66 @@ func (m *Model) RunWriteOp(op repo.WriteOp, onSuccess func(repo.WriteResult)) {
 					m.Undo()
 				})
 			}
-			m.Refresh()
 			if onSuccess != nil {
 				onSuccess(res)
 			}
+			m.Refresh()
 		})
 	}()
+}
+
+// DescribeRevision saves text verbatim via `jj describe -r <commitID> --stdin`.
+func (m *Model) DescribeRevision(commitID, text string) {
+	if m.svc == nil || commitID == "" {
+		return
+	}
+	changeID := ""
+	if m.DescribeState != nil && m.DescribeState.ActiveCommitID() == commitID {
+		changeID = m.DescribeState.ActiveChangeID()
+	} else if b := m.Revision.Peek(); b != nil && b.Details.CommitID == commitID {
+		changeID = b.Details.ChangeID
+	}
+	op := repo.WriteOp{
+		Label:    "Describe",
+		Args:     jj.DescribeStdinArgs(commitID),
+		Stdin:    []byte(text),
+		HasStdin: true,
+		Undoable: true,
+	}
+	m.RunWriteOp(op, func(_ repo.WriteResult) {
+		m.staleCommitID = commitID
+		if m.DescribeState != nil && changeID != "" {
+			m.DescribeState.MarkSaved(changeID, text)
+		}
+	})
+}
+
+// CommitWorkingCopy commits `@` with msg via `jj commit -m <msg>`.
+func (m *Model) CommitWorkingCopy(msg string) {
+	if m.svc == nil {
+		return
+	}
+	changeID := ""
+	if m.DescribeState != nil {
+		changeID = m.DescribeState.ActiveChangeID()
+	} else if b := m.Revision.Peek(); b != nil && b.Details.WC {
+		changeID = b.Details.ChangeID
+	}
+	op := repo.WriteOp{
+		Label:    "Commit",
+		Args:     jj.CommitArgs(msg),
+		Undoable: true,
+	}
+	m.RunWriteOp(op, func(_ repo.WriteResult) {
+		m.pendingWCSelect = true
+		m.selectedChangeID = ""
+		if b := m.Revision.Peek(); b != nil && b.Details.WC {
+			m.staleCommitID = b.Details.CommitID
+		}
+		if m.DescribeState != nil && changeID != "" {
+			m.DescribeState.MarkCommitted(changeID)
+		}
+	})
 }
 
 // Undo executes `jj undo` on the repository write queue and shows a Redo toast.
@@ -718,6 +794,8 @@ func (m *Model) startLogStream() {
 			curSel := m.SelectedCommitID.Peek()
 			selExists := false
 			var wcID string
+			var changeMatchID string
+			changeMatchCount := 0
 			for _, row := range rows {
 				if row.CommitID == curSel && curSel != "" {
 					selExists = true
@@ -725,17 +803,32 @@ func (m *Model) startLogStream() {
 				if row.WC && wcID == "" {
 					wcID = row.CommitID
 				}
+				if !m.pendingWCSelect && m.selectedChangeID != "" && row.ChangeID == m.selectedChangeID {
+					changeMatchID = row.CommitID
+					changeMatchCount++
+				}
 			}
 			if !selExists && len(rows) > 0 {
-				if wcID != "" {
+				switch {
+				case changeMatchCount == 1:
+					m.SelectedCommitID.Set(changeMatchID)
+				case wcID != "":
 					m.SelectedCommitID.Set(wcID)
-				} else {
+				default:
 					m.SelectedCommitID.Set(rows[0].CommitID)
 				}
 			} else if final && len(rows) == 0 {
+				m.selectedChangeID = ""
 				m.SelectedCommitID.Set("")
 				m.Revision.Set(nil)
+				if m.DescribeState != nil {
+					m.DescribeState.BindRevision(nil, m.svc != nil && m.svc.ReadOnlyAtOp())
+				}
 				m.RevisionVersion.Update(func(v int) int { return v + 1 })
+			}
+			if final {
+				m.pendingWCSelect = false
+				m.staleCommitID = ""
 			}
 		})
 	})
@@ -749,14 +842,24 @@ func (m *Model) loadRevision(commitID string) {
 	m.RevError.Set("")
 	m.svc.LoadRevision(commitID, func(_ uint64, bundle repo.RevisionBundle, err error) {
 		m.dispatch(func() {
+			if curSel := m.SelectedCommitID.Peek(); curSel != "" && curSel != commitID {
+				return
+			}
 			m.LoadingRev.Set(false)
 			if err != nil {
 				m.RevError.Set(err.Error())
 				return
 			}
+			if bundle.Details.Hidden && commitID == m.staleCommitID {
+				return
+			}
 			m.RevError.Set("")
 			b := bundle
+			m.selectedChangeID = b.Details.ChangeID
 			m.Revision.Set(&b)
+			if m.DescribeState != nil {
+				m.DescribeState.BindRevision(&b, m.svc != nil && m.svc.ReadOnlyAtOp())
+			}
 			m.ForceLoadPath.Set("")
 			if len(b.Files) > 0 {
 				curFile := m.SelectedFile.Peek()
@@ -805,8 +908,13 @@ func (m *Model) paletteItems() []command.Item {
 		gitLabel = "Hide Colocated @git Bookmarks"
 	}
 
+	canEdit := m.DescribeState != nil && m.DescribeState.CanEdit.Get()
+	canCommit := m.DescribeState != nil && m.DescribeState.CanCommit.Get()
+
 	items := []command.Item{
 		{ID: "refresh", Title: "Refresh Repository Log", Keywords: "reload sync", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyR}},
+		{ID: "describe-save", Title: "Save Revision Description", Keywords: "describe save commit message", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyS}, Disabled: !canEdit},
+		{ID: "commit-wc", Title: "Commit Working Copy (@)", Keywords: "commit working copy save", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyEnter}, Disabled: !canCommit},
 		{ID: "undo", Title: "Undo Last Operation", Keywords: "undo revert op", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyZ}},
 		{ID: "redo", Title: "Redo Undone Operation", Keywords: "redo op", Shortcut: ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyZ}},
 		{ID: "focus-revset", Title: "Focus Revset Filter Bar", Keywords: "search filter revset", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyF}},
@@ -840,6 +948,14 @@ func (m *Model) runCommand(id string) {
 	switch id {
 	case "refresh":
 		m.Refresh()
+	case "describe-save":
+		if m.DescribeState != nil {
+			m.DescribeState.SaveDescribe()
+		}
+	case "commit-wc":
+		if m.DescribeState != nil {
+			m.DescribeState.Commit()
+		}
 	case "undo":
 		m.Undo()
 	case "redo":
