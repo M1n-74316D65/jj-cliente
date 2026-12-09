@@ -507,6 +507,9 @@ func (m *Model) View() {
 			).Children(func() {
 				ui.Text("Working copy is stale — automatic snapshots paused.").Style(s.TextColor(s.Palette.Warning), s.FontSize(12), s.FontWeight(s.Semibold))
 				ui.Text(m.StaleWarning).Style(theme.MutedSmall, s.Grow(1), s.Width(s.Fill), s.Ellipsis("…"))
+				ui.Button("Update stale").Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
+					m.UpdateStaleWorkingCopy()
+				})
 			})
 		})
 
@@ -837,6 +840,23 @@ func (m *Model) RunWriteOp(op repo.WriteOp, onSuccess func(repo.WriteResult)) {
 			m.Refresh()
 		})
 	}()
+}
+
+// UpdateStaleWorkingCopy runs `jj workspace update-stale` (allowed while stale)
+// and clears the stale warning banner upon success.
+func (m *Model) UpdateStaleWorkingCopy() {
+	if m.svc == nil {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:      "Update stale working copy",
+		Args:       jj.WorkspaceUpdateStaleArgs(),
+		AllowStale: true,
+		Undoable:   true,
+	}, func(_ repo.WriteResult) {
+		m.svc.ClearStale()
+		m.StaleWarning.Set("")
+	})
 }
 
 // DescribeRevision saves text verbatim via `jj describe -r <commitID> --stdin`.
@@ -1694,6 +1714,7 @@ func (m *Model) paletteItems() []command.Item {
 		{ID: "copy-commit", Title: "Copy Selected Commit ID", Keywords: "clipboard commit sha id", Disabled: !hasSel},
 		{ID: "compare-wc", Title: "Compare Selected Revision with @", Keywords: "diff interdiff compare", Disabled: !hasSel || isWC},
 		{ID: "rebase", Title: "Rebase Selected Revision(s)…", Keywords: "rebase move onto after before", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable},
+		{ID: "update-stale", Title: "Update Stale Working Copy", Keywords: "workspace stale recover", Disabled: m.StaleWarning.Get() == ""},
 		{ID: "open-repo", Title: "Open Repository…", Keywords: "workspace switch window", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyO}, Disabled: m.OnOpenRepoDialog == nil},
 	}
 
@@ -1776,6 +1797,8 @@ func (m *Model) runCommand(id string) {
 		if len(ids) > 0 {
 			m.OpenRebase(ids)
 		}
+	case "update-stale":
+		m.UpdateStaleWorkingCopy()
 	case "open-repo":
 		if m.OnOpenRepoDialog != nil {
 			m.OnOpenRepoDialog()

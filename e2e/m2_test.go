@@ -723,3 +723,133 @@ func changeShortForCommit(rows []jj.LogRow, commitID string) string {
 	}
 	return commitID
 }
+
+func TestE2E_M2_StaleSecondaryWorkspaceUpdate(t *testing.T) {
+	jjBin, _ := requireJJAndGit(t)
+	tmpRoot := shortTempDir(t)
+	setupIsolatedJJEnv(t, tmpRoot)
+
+	dir1 := filepath.Join(tmpRoot, "primary")
+	initColocatedJJ(t, jjBin, dir1)
+	mustWriteFile(t, filepath.Join(dir1, "base.txt"), "base\n")
+	runRawJJ(t, jjBin, dir1, "commit", "-m", "base")
+
+	dir2 := filepath.Join(tmpRoot, "secondary")
+	runRawJJ(t, jjBin, dir1, "workspace", "add", dir2, "--name", "ws2")
+	mustWriteFile(t, filepath.Join(dir2, "ws2.txt"), "ws2 work\n")
+	runRawJJ(t, jjBin, dir2, "status")
+
+	// Rewrite ws2@ tree from the primary workspace so dir2 becomes stale in jj 0.48.0.
+	runRawJJ(t, jjBin, dir1, "describe", "-r", "ws2@", "-m", "mutated from primary")
+	runRawJJ(t, jjBin, dir1, "new", "ws2@", "-m", "tmp")
+	mustWriteFile(t, filepath.Join(dir1, "ws2.txt"), "from primary\n")
+	runRawJJ(t, jjBin, dir1, "squash", "--into", "ws2@", "-u")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	runner2 := &jj.ExecRunner{Bin: jjBin, Repo: dir2}
+	verOut, err := runner2.Read(ctx, "--version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ver, err := jj.ParseVersion(string(verOut.Stdout))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws2, err := jj.ResolveWorkspace(dir2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	prefs := app.NewAppPrefs(app.NewMemoryPrefsStore())
+	var m *workspace.Model
+	svc2 := repo.NewService(repo.ServiceOptions{
+		Layout:  ws2,
+		Version: ver,
+		Runner:  runner2,
+		OnStaleChanged: func(stale bool, msg string) {
+			if m != nil {
+				m.NotifyStale(stale, msg)
+			}
+		},
+	})
+	m = workspace.NewModel(svc2, prefs, nil)
+	t.Cleanup(func() {
+		m.Close()
+		svc2.Close()
+	})
+
+	tt := ui.NewTester(m.View, 1280, 900)
+	t.Cleanup(tt.Close)
+
+	snapErr := svc2.SnapshotIfClean(ctx)
+	if snapErr == nil {
+		t.Fatalf("expected SnapshotIfClean on stale secondary workspace to fail")
+	}
+	if !svc2.IsStale() {
+		t.Fatalf("expected svc2.IsStale() == true after SnapshotIfClean error (%v)", snapErr)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if tt.HasExactText("Update stale") && m.StaleWarning.Peek() != "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !tt.HasExactText("Update stale") {
+		t.Fatalf("expected Update stale button in banner; texts=%v", tt.Texts())
+	}
+
+	m.Refresh()
+	waitLogReady(t, tt, m)
+
+	// Normal write must be blocked while stale without altering ws2@.
+	ws2ID := strings.TrimSpace(runRawJJ(t, jjBin, dir1, "log", "--no-graph", "-r", "ws2@", "-T", "commit_id"))
+	m.DescribeRevision(ws2ID, "should remain blocked")
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if len(m.Toasts.Items.Peek()) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := strings.TrimSpace(runRawJJ(t, jjBin, dir1, "log", "--no-graph", "-r", "ws2@", "-T", "description")); got != "mutated from primary" {
+		t.Fatalf("expected ws2@ description to remain unchanged while stale, got %q", got)
+	}
+
+	// Click "Update stale" -> recovers secondary workspace and clears stale banner.
+	if err := tt.Click("Update stale"); err != nil {
+		t.Fatalf("Click Update stale: %v", err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if !svc2.IsStale() && m.StaleWarning.Peek() == "" && !tt.HasExactText("Update stale") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if svc2.IsStale() || m.StaleWarning.Peek() != "" || tt.HasExactText("Update stale") {
+		t.Fatalf("stale state did not clear after Update stale (isStale=%v warning=%q)", svc2.IsStale(), m.StaleWarning.Peek())
+	}
+
+	// Now a normal write succeeds cleanly.
+	recoveredID := strings.TrimSpace(runRawJJ(t, jjBin, dir2, "log", "--no-graph", "-r", "@", "-T", "commit_id"))
+	m.DescribeRevision(recoveredID, "recovered in ws2")
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		got := strings.TrimSpace(runRawJJ(t, jjBin, dir2, "log", "--no-graph", "-r", "@", "-T", "description"))
+		if got == "recovered in ws2" {
+			if u := tt.Untracked(); len(u) > 0 {
+				t.Fatalf("untracked UI elements: %v", u)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("expected recovered ws2 description; cmds=%+v", m.CmdEntries.Peek())
+}
