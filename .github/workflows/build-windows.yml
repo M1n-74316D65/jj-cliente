@@ -107,7 +107,7 @@ jobs:
           }
           Set-Content -Path (Join-Path $releaseDir 'SHA256SUMS.txt') -Value ($hashLines -join "`n") -Encoding utf8NoBOM
 
-          Write-Host "Packaged artifacts in $releaseDir:"
+          Write-Host "Packaged artifacts in ${releaseDir}:"
           Get-ChildItem -Path $releaseDir | Format-Table Name, Length -AutoSize
           Get-Content (Join-Path $releaseDir 'SHA256SUMS.txt')
 
