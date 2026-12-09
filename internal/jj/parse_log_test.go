@@ -152,3 +152,49 @@ func TestParseLog_NoGraphNDJSONAndErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestParseDetails_AndConflictOriginHelpers(t *testing.T) {
+	originNode := jj.CommitNode{CommitID: "111", Conflict: true, ParentsConflict: false}
+	if !originNode.IsOriginConflict() || originNode.IsInheritedConflict() || originNode.IsRoot() {
+		t.Fatalf("unexpected origin node classification: %+v", originNode)
+	}
+	inheritedNode := jj.CommitNode{CommitID: "222", Conflict: true, ParentsConflict: true}
+	if inheritedNode.IsOriginConflict() || !inheritedNode.IsInheritedConflict() {
+		t.Fatalf("unexpected inherited node classification: %+v", inheritedNode)
+	}
+	rootNode := jj.CommitNode{CommitID: jj.RootCommitID}
+	if !rootNode.IsRoot() {
+		t.Fatalf("expected RootCommitID node IsRoot=true")
+	}
+
+	detailsJSON := `{"commit_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","change_id":"kppppppppppppppppppppppppppppppp","change_offset":null,"parents":["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],"subject":"first line","description":"first line\n\nsecond paragraph\nJJ: keep literal","author":{"name":"Alice","email":"alice@example.com","timestamp":"2026-12-08T19:00:00+00:00"},"committer":{"name":"Alice","email":"alice@example.com","timestamp":"2026-12-08T19:01:00+00:00"},"signature":{"status":"good","key":"ABC123","display":"Alice <alice@example.com>"},"change_short":{"prefix":"k","rest":"ppppppp"},"commit_short":{"prefix":"a","rest":"aaaaaaa"},"local_bookmarks":[],"remote_bookmarks":[],"tags":[],"working_copies":["default"],"empty":false,"conflict":true,"immutable":false,"wc":true,"divergent":false,"hidden":false,"root":false,"parents_conflict":true,"mine":true}` + "\n"
+	d, err := jj.ParseDetails([]byte(detailsJSON))
+	if err != nil {
+		t.Fatalf("ParseDetails failed: %v", err)
+	}
+	if d.Signature == nil || d.Signature.Status != "good" || d.Signature.Key != "ABC123" {
+		t.Fatalf("unexpected Signature: %#v", d.Signature)
+	}
+	if d.Description != "first line\n\nsecond paragraph\nJJ: keep literal" {
+		t.Fatalf("unexpected Description: %q", d.Description)
+	}
+	if !d.Mine || !d.IsInheritedConflict() || d.IsOriginConflict() || d.IsRoot() {
+		t.Fatalf("unexpected CommitDetails flags: %+v", d)
+	}
+
+	noSigJSON := `{"commit_id":"0000000000000000000000000000000000000000","change_id":"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz","parents":[],"subject":"","description":"","author":{"name":"","email":"","timestamp":"1970-01-01T00:00:00+00:00"},"committer":{"name":"","email":"","timestamp":"1970-01-01T00:00:00+00:00"},"signature":null,"root":true,"immutable":true}` + "\n"
+	dRoot, err := jj.ParseDetails([]byte(noSigJSON))
+	if err != nil {
+		t.Fatalf("ParseDetails root failed: %v", err)
+	}
+	if dRoot.Signature != nil || !dRoot.IsRoot() {
+		t.Fatalf("unexpected root details: %+v", dRoot)
+	}
+
+	if _, err := jj.ParseDetails([]byte("  \n")); err == nil {
+		t.Fatal("expected ParseDetails empty output error")
+	}
+	if _, err := jj.ParseDetails([]byte("{bad")); err == nil {
+		t.Fatal("expected ParseDetails bad JSON error")
+	}
+}

@@ -25,6 +25,8 @@ func ListTemplate(v Version) string {
 		`",\"wc\":" ++ json(current_working_copy) ++ ` +
 		`",\"divergent\":" ++ json(divergent) ++ ` +
 		`",\"hidden\":" ++ json(hidden) ++ ` +
+		`",\"root\":" ++ json(root) ++ ` +
+		`",\"parents_conflict\":" ++ json(parents.any(|p| p.conflict())) ++ ` +
 		`"}\n"`
 }
 
@@ -56,6 +58,7 @@ func DetailsTemplate(v Version) string {
 		`",\"divergent\":" ++ json(divergent) ++ ` +
 		`",\"hidden\":" ++ json(hidden) ++ ` +
 		`",\"root\":" ++ json(root) ++ ` +
+		`",\"parents_conflict\":" ++ json(parents.any(|p| p.conflict())) ++ ` +
 		`",\"mine\":" ++ json(mine) ++ ` +
 		`"}\n"`
 }

@@ -752,3 +752,59 @@ func TestScanRepoTrust_RealJJ(t *testing.T) {
 		t.Fatalf("expected workspaces/<hash>/config.toml ui.pager finding via metadata.binpb fallback, got: %#v", repMetaFallback.Findings)
 	}
 }
+
+func TestTrustFingerprintAndDefaultUserConfigRoot(t *testing.T) {
+	clean := jj.TrustReport{CanonicalRoot: "/tmp/repo"}
+	if fp := jj.TrustFingerprint(clean); fp != "" {
+		t.Fatalf("expected empty fingerprint for clean report, got %q", fp)
+	}
+
+	r1 := jj.TrustReport{
+		CanonicalRoot: "/tmp/repo",
+		Findings: []jj.UnsafeSetting{
+			{Source: ".git/config", Key: "core.sshCommand", Value: "evil"},
+			{Source: ".jj/repo/config.toml", Key: "ui.editor", Value: "vim"},
+		},
+	}
+	r1Reordered := jj.TrustReport{
+		CanonicalRoot: "/tmp/repo",
+		Findings: []jj.UnsafeSetting{
+			r1.Findings[1],
+			r1.Findings[0],
+		},
+	}
+	fp1 := jj.TrustFingerprint(r1)
+	if fp1 == "" {
+		t.Fatal("expected non-empty fingerprint for dirty report")
+	}
+	if fpReordered := jj.TrustFingerprint(r1Reordered); fpReordered != fp1 {
+		t.Fatalf("fingerprint order-dependent: %q != %q", fpReordered, fp1)
+	}
+
+	rChanged := jj.TrustReport{
+		CanonicalRoot: "/tmp/repo",
+		Findings: []jj.UnsafeSetting{
+			{Source: ".git/config", Key: "core.sshCommand", Value: "evil2"},
+			r1.Findings[1],
+		},
+	}
+	if fpChanged := jj.TrustFingerprint(rChanged); fpChanged == fp1 {
+		t.Fatalf("expected changed finding to alter fingerprint")
+	}
+
+	if runtime.GOOS == "windows" {
+		got := jj.DefaultUserConfigRoot([]string{`APPDATA=C:\Users\Alice\AppData\Roaming`})
+		if got != `C:\Users\Alice\AppData\Roaming\jj` {
+			t.Fatalf("DefaultUserConfigRoot Windows = %q", got)
+		}
+	} else {
+		xdg := t.TempDir()
+		if got := jj.DefaultUserConfigRoot([]string{"XDG_CONFIG_HOME=" + xdg, "HOME=/ignored"}); got != filepath.Join(xdg, "jj") {
+			t.Fatalf("DefaultUserConfigRoot XDG = %q, want %q", got, filepath.Join(xdg, "jj"))
+		}
+		home := t.TempDir()
+		if got := jj.DefaultUserConfigRoot([]string{"HOME=" + home}); got != filepath.Join(home, ".config", "jj") {
+			t.Fatalf("DefaultUserConfigRoot HOME = %q, want %q", got, filepath.Join(home, ".config", "jj"))
+		}
+	}
+}

@@ -41,6 +41,9 @@ type TagRef struct {
 	Target []*string `json:"target"`
 }
 
+// RootCommitID is the canonical all-zero commit ID of Jujutsu's root commit.
+const RootCommitID = "0000000000000000000000000000000000000000"
+
 // CommitNode holds structured revision fields parsed from ListTemplate output.
 type CommitNode struct {
 	CommitID        string        `json:"commit_id"`
@@ -61,6 +64,92 @@ type CommitNode struct {
 	WC              bool          `json:"wc"`
 	Divergent       bool          `json:"divergent"`
 	Hidden          bool          `json:"hidden"`
+	Root            bool          `json:"root"`
+	ParentsConflict bool          `json:"parents_conflict"`
+}
+
+// IsRoot reports whether this commit is the synthetic Jujutsu root() revision.
+func (n CommitNode) IsRoot() bool {
+	return n.Root || n.CommitID == RootCommitID
+}
+
+// IsOriginConflict reports whether the commit has a conflict that did not already exist in any parent.
+func (n CommitNode) IsOriginConflict() bool {
+	return n.Conflict && !n.ParentsConflict
+}
+
+// IsInheritedConflict reports whether the commit's conflict was inherited from a conflicted parent.
+func (n CommitNode) IsInheritedConflict() bool {
+	return n.Conflict && n.ParentsConflict
+}
+
+// CryptoSignature holds lazily evaluated commit signature metadata.
+type CryptoSignature struct {
+	Status  string `json:"status"`
+	Key     string `json:"key"`
+	Display string `json:"display"`
+}
+
+// CommitDetails holds full commit inspection metadata decoded from DetailsTemplate.
+type CommitDetails struct {
+	CommitID        string           `json:"commit_id"`
+	ChangeID        string           `json:"change_id"`
+	ChangeOffset    *int             `json:"change_offset"`
+	Parents         []string         `json:"parents"`
+	Subject         string           `json:"subject"`
+	Description     string           `json:"description"`
+	Author          Signature        `json:"author"`
+	Committer       Signature        `json:"committer"`
+	Signature       *CryptoSignature `json:"signature"`
+	ChangeShort     Shortest         `json:"change_short"`
+	CommitShort     Shortest         `json:"commit_short"`
+	LocalBookmarks  []BookmarkRef    `json:"local_bookmarks"`
+	RemoteBookmarks []BookmarkRef    `json:"remote_bookmarks"`
+	Tags            []TagRef         `json:"tags"`
+	WorkingCopies   []string         `json:"working_copies"`
+	Empty           bool             `json:"empty"`
+	Conflict        bool             `json:"conflict"`
+	Immutable       bool             `json:"immutable"`
+	WC              bool             `json:"wc"`
+	Divergent       bool             `json:"divergent"`
+	Hidden          bool             `json:"hidden"`
+	Root            bool             `json:"root"`
+	ParentsConflict bool             `json:"parents_conflict"`
+	Mine            bool             `json:"mine"`
+}
+
+// IsRoot reports whether this commit is the synthetic Jujutsu root() revision.
+func (d CommitDetails) IsRoot() bool {
+	return d.Root || d.CommitID == RootCommitID
+}
+
+// IsOriginConflict reports whether the commit has a conflict that did not already exist in any parent.
+func (d CommitDetails) IsOriginConflict() bool {
+	return d.Conflict && !d.ParentsConflict
+}
+
+// IsInheritedConflict reports whether the commit's conflict was inherited from a conflicted parent.
+func (d CommitDetails) IsInheritedConflict() bool {
+	return d.Conflict && d.ParentsConflict
+}
+
+// ParseDetails parses a single DetailsTemplate JSON output into CommitDetails.
+func ParseDetails(out []byte) (CommitDetails, error) {
+	for _, rawLine := range splitLines(out) {
+		trimmed := bytes.TrimSpace(rawLine)
+		if len(trimmed) == 0 {
+			continue
+		}
+		var d CommitDetails
+		if err := json.Unmarshal(trimmed, &d); err != nil {
+			return CommitDetails{}, fmt.Errorf("jj: decode details JSON: %w", err)
+		}
+		if d.CommitID == "" {
+			return CommitDetails{}, errors.New("jj: decoded details missing commit_id")
+		}
+		return d, nil
+	}
+	return CommitDetails{}, errors.New("jj: empty details output")
 }
 
 // LogRow pairs a CommitNode with its graph prefix and any trailing continuation

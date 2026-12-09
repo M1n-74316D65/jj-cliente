@@ -636,3 +636,109 @@ func TestTemplates_DeletedLocalTrackedBookmarkAheadCountNil(t *testing.T) {
 		t.Fatalf("DetailsTemplate missing foo@origin on commit %s\nstdout:\n%s", targetCommit, detailsRes.Stdout)
 	}
 }
+
+func TestTemplates_OriginVsInheritedConflictAndRoot(t *testing.T) {
+	jjBin, err := exec.LookPath("jj")
+	if err != nil {
+		if os.Getenv("CI") == "true" {
+			t.Fatalf("jj binary required on PATH in CI: %v", err)
+		}
+		t.Skipf("jj binary not found on PATH: %v", err)
+	}
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		if os.Getenv("CI") == "true" {
+			t.Fatalf("git binary required on PATH in CI: %v", err)
+		}
+		t.Skipf("git binary not found on PATH: %v", err)
+	}
+
+	ver, err := jj.CheckBinaryVersion(t.Context(), jjBin)
+	if err != nil {
+		t.Fatalf("CheckBinaryVersion failed: %v", err)
+	}
+
+	tmp := shortTempDir(t)
+	homeDir := filepath.Join(tmp, "home")
+	xdgDir := filepath.Join(tmp, "xdg")
+	cfgFile := filepath.Join(tmp, "jj-config.toml")
+	repoDir := filepath.Join(tmp, "repo")
+	mustMkdirAll(t, homeDir)
+	mustMkdirAll(t, xdgDir)
+	mustMkdirAll(t, repoDir)
+	mustWriteFile(t, cfgFile, "user.name = \"Alice\"\nuser.email = \"alice@example.com\"\n")
+
+	t.Setenv("HOME", homeDir)
+	t.Setenv("XDG_CONFIG_HOME", xdgDir)
+	t.Setenv("JJ_CONFIG", cfgFile)
+
+	if out, err := exec.CommandContext(t.Context(), jjBin, "git", "init", repoDir).CombinedOutput(); err != nil {
+		t.Fatalf("jj git init failed: %v\n%s", err, out)
+	}
+
+	r := &jj.ExecRunner{Bin: jjBin, Repo: repoDir, GitBin: gitBin}
+	mustWrite := func(args ...string) {
+		t.Helper()
+		if _, err := r.Write(t.Context(), args...); err != nil {
+			t.Fatalf("jj %v failed: %v", args, err)
+		}
+	}
+	mustRead := func(args ...string) jj.Result {
+		t.Helper()
+		res, err := r.Read(t.Context(), args...)
+		if err != nil {
+			t.Fatalf("jj read %v failed: %v", args, err)
+		}
+		return res
+	}
+
+	mustWrite("new", "root()", "-m", "base")
+	mustWriteFile(t, filepath.Join(repoDir, "f.txt"), "base\n")
+	mustWrite("status")
+	baseID := strings.TrimSpace(string(mustRead("log", "--no-graph", "-r", "@", "-T", "commit_id").Stdout))
+
+	mustWrite("new", baseID, "-m", "left")
+	mustWriteFile(t, filepath.Join(repoDir, "f.txt"), "left\n")
+	mustWrite("status")
+	leftID := strings.TrimSpace(string(mustRead("log", "--no-graph", "-r", "@", "-T", "commit_id").Stdout))
+
+	mustWrite("new", baseID, "-m", "right")
+	mustWriteFile(t, filepath.Join(repoDir, "f.txt"), "right\n")
+	mustWrite("status")
+	rightID := strings.TrimSpace(string(mustRead("log", "--no-graph", "-r", "@", "-T", "commit_id").Stdout))
+
+	mustWrite("new", leftID, rightID, "-m", "origin-conflict")
+	originID := strings.TrimSpace(string(mustRead("log", "--no-graph", "-r", "@", "-T", "commit_id").Stdout))
+
+	mustWrite("new", originID, "-m", "inherited-conflict")
+	inheritedID := strings.TrimSpace(string(mustRead("log", "--no-graph", "-r", "@", "-T", "commit_id").Stdout))
+
+	logRes := mustRead(jj.LogArgs("all()", 0, jj.ListTemplate(ver))...)
+	rows, err := jj.ParseLog(logRes.Stdout)
+	if err != nil {
+		t.Fatalf("ParseLog failed: %v", err)
+	}
+
+	byID := make(map[string]jj.LogRow, len(rows))
+	for _, row := range rows {
+		byID[row.CommitID] = row
+	}
+	if !byID[jj.RootCommitID].IsRoot() {
+		t.Fatalf("expected root() row to have IsRoot()=true: %+v", byID[jj.RootCommitID].CommitNode)
+	}
+	if !byID[originID].IsOriginConflict() || byID[originID].IsInheritedConflict() {
+		t.Fatalf("expected origin-conflict IsOriginConflict=true, got %+v", byID[originID].CommitNode)
+	}
+	if byID[inheritedID].IsOriginConflict() || !byID[inheritedID].IsInheritedConflict() {
+		t.Fatalf("expected inherited-conflict IsInheritedConflict=true, got %+v", byID[inheritedID].CommitNode)
+	}
+
+	detRes := mustRead(jj.DetailsArgs(inheritedID, jj.DetailsTemplate(ver))...)
+	det, err := jj.ParseDetails(detRes.Stdout)
+	if err != nil {
+		t.Fatalf("ParseDetails failed: %v", err)
+	}
+	if !det.IsInheritedConflict() || det.Signature != nil {
+		t.Fatalf("unexpected inherited CommitDetails: %+v", det)
+	}
+}

@@ -1,12 +1,15 @@
 package jj
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -30,6 +33,81 @@ type TrustReport struct {
 // RequiresPrompt reports whether any unsafe configuration overrides were found.
 func (r TrustReport) RequiresPrompt() bool {
 	return len(r.Findings) > 0
+}
+
+// TrustFingerprint returns a deterministic SHA-256 hex digest over r's
+// canonical root and sorted findings, or "" when r requires no prompt.
+func TrustFingerprint(r TrustReport) string {
+	if !r.RequiresPrompt() {
+		return ""
+	}
+	sorted := make([]UnsafeSetting, len(r.Findings))
+	copy(sorted, r.Findings)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].Source != sorted[j].Source {
+			return sorted[i].Source < sorted[j].Source
+		}
+		if sorted[i].Key != sorted[j].Key {
+			return sorted[i].Key < sorted[j].Key
+		}
+		return sorted[i].Value < sorted[j].Value
+	})
+
+	h := sha256.New()
+	_, _ = h.Write([]byte(canonicalOrClean(r.CanonicalRoot)))
+	_, _ = h.Write([]byte{'\n'})
+	for _, f := range sorted {
+		_, _ = h.Write([]byte(f.Source))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(f.Key))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(f.Value))
+		_, _ = h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// DefaultUserConfigRoot returns Jujutsu's default user config directory derived
+// purely from env and standard OS paths without spawning any jj subprocess.
+func DefaultUserConfigRoot(env []string) string {
+	lookup := func(name string) string {
+		var val string
+		for _, kv := range env {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				continue
+			}
+			if runtime.GOOS == "windows" {
+				if strings.EqualFold(k, name) {
+					val = v
+				}
+			} else if k == name {
+				val = v
+			}
+		}
+		return strings.TrimSpace(val)
+	}
+
+	if runtime.GOOS == "windows" {
+		if appData := lookup("APPDATA"); appData != "" {
+			return canonicalOrClean(filepath.Join(appData, "jj"))
+		}
+		if dir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(dir) != "" {
+			return canonicalOrClean(filepath.Join(dir, "jj"))
+		}
+		return ""
+	}
+
+	if xdg := lookup("XDG_CONFIG_HOME"); xdg != "" {
+		return canonicalOrClean(filepath.Join(xdg, "jj"))
+	}
+	if home := lookup("HOME"); home != "" {
+		return canonicalOrClean(filepath.Join(home, ".config", "jj"))
+	}
+	if dir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(dir) != "" {
+		return canonicalOrClean(filepath.Join(dir, "jj"))
+	}
+	return ""
 }
 
 // ScanRepoTrust scans repository-local Jujutsu and Git config files as well as
