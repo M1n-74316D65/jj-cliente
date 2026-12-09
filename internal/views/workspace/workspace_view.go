@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -23,6 +24,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/views/details"
 	diffview "github.com/M1n-74316D65/jj-cliente/internal/views/diff"
 	logview "github.com/M1n-74316D65/jj-cliente/internal/views/log"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/toast"
 )
 
 const (
@@ -35,7 +37,8 @@ type Model struct {
 	svc   *repo.Service
 	prefs *app.AppPrefs
 
-	Post func(fn func())
+	postMu sync.RWMutex
+	Post   func(fn func())
 
 	Rows     *ui.Signal[[]logview.LogItem]
 	RawRows  *ui.Signal[[]jj.LogRow]
@@ -72,6 +75,7 @@ type Model struct {
 	ShowRawGraph    *ui.Signal[bool]
 	SplitWidth      *ui.Signal[float32]
 
+	Toasts  *toast.State
 	Palette *command.State
 
 	LogState  *logview.State
@@ -135,6 +139,7 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		OnOpenRepoDialog: onOpenRepo,
 		activated:        ui.NewSignal(""),
 	}
+	m.Toasts = toast.NewState(toast.DefaultAutoHide, m.dispatch)
 
 	m.LogState = &logview.State{
 		Items:            m.Rows,
@@ -200,9 +205,11 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 func (m *Model) View() {
 	c := ui.Current()
 	m.lastStatusCtx = c
+	m.postMu.Lock()
 	if m.Post == nil {
 		m.Post = c.Post
 	}
+	m.postMu.Unlock()
 
 	m.Refresh()
 
@@ -242,6 +249,16 @@ func (m *Model) View() {
 			m.OnOpenRepoDialog()
 		}
 	})
+	ui.Shortcut(ui.Cmd, ui.KeyZ, func() {
+		if !ui.Current().FocusTakesText() {
+			m.Undo()
+		}
+	})
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ, func() {
+		if !ui.Current().FocusTakesText() {
+			m.Redo()
+		}
+	})
 
 	ui.OnCleanup(func() {
 		m.Close()
@@ -270,6 +287,12 @@ func (m *Model) View() {
 			})
 
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Button("Undo").Style(s.Padding(3, 8), s.FontSize(12)).OnClick(func() {
+					m.Undo()
+				})
+				ui.Button("Redo").Style(s.Padding(3, 8), s.FontSize(12)).OnClick(func() {
+					m.Redo()
+				})
 				ui.Button("Refresh").Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
 					m.Refresh()
 				})
@@ -369,7 +392,29 @@ func (m *Model) View() {
 		})
 	})
 
+	toast.View(m.Toasts)
 	command.Palette(m.Palette, m.paletteItems, m.runCommand)
+}
+
+// NotifyWarnings surfaces non-fatal Jujutsu warnings emitted on stderr as toasts.
+func (m *Model) NotifyWarnings(warnings []jj.WarningKind, stderr string) {
+	if len(warnings) == 0 || m.Toasts == nil {
+		return
+	}
+	m.dispatch(func() {
+		for _, w := range warnings {
+			switch w {
+			case jj.WarnBookmarkBackwards:
+				m.Toasts.Push("Bookmark moved backwards or sideways", toast.SeverityWarn, "", nil)
+			case jj.WarnBookmarkConflict:
+				m.Toasts.Push("Some bookmarks have conflicts", toast.SeverityWarn, "", nil)
+			case jj.WarnNothingToDescribe:
+				m.Toasts.Push("Nothing to describe", toast.SeverityWarn, "", nil)
+			case jj.WarnConcurrentOp:
+				m.Toasts.Push("Concurrent repository modification resolved", toast.SeverityWarn, "", nil)
+			}
+		}
+	})
 }
 
 // NotifyStale surfaces an ErrStaleWorkingCopy warning banner inside the workspace view.
@@ -546,8 +591,98 @@ func (m *Model) ClearCompare() {
 	}
 }
 
-// Close releases background repository services and watchers.
+// RunWriteOp submits op through the per-repo write queue, shows error or undoable
+// completion toasts, refreshes repository views on success, and invokes onSuccess.
+func (m *Model) RunWriteOp(op repo.WriteOp, onSuccess func(repo.WriteResult)) {
+	if m.svc == nil {
+		return
+	}
+	ch := m.svc.Submit(context.Background(), op)
+	go func() {
+		res := <-ch
+		m.dispatch(func() {
+			if res.Err != nil {
+				if m.Toasts != nil {
+					m.Toasts.Push(res.Err.Error(), toast.SeverityError, "", nil)
+				}
+				return
+			}
+			if op.Undoable && op.Label != "" && m.Toasts != nil {
+				m.Toasts.Push(op.Label+" completed", toast.SeverityInfo, "Undo", func() {
+					m.Undo()
+				})
+			}
+			m.Refresh()
+			if onSuccess != nil {
+				onSuccess(res)
+			}
+		})
+	}()
+}
+
+// Undo executes `jj undo` on the repository write queue and shows a Redo toast.
+func (m *Model) Undo() {
+	if m.svc == nil {
+		return
+	}
+	op := repo.WriteOp{
+		Label: "Undo",
+		Args:  jj.UndoArgs(),
+	}
+	ch := m.svc.Submit(context.Background(), op)
+	go func() {
+		res := <-ch
+		m.dispatch(func() {
+			if res.Err != nil {
+				if m.Toasts != nil {
+					m.Toasts.Push(res.Err.Error(), toast.SeverityError, "", nil)
+				}
+				return
+			}
+			if m.Toasts != nil {
+				m.Toasts.Push("Undid last operation", toast.SeverityInfo, "Redo", func() {
+					m.Redo()
+				})
+			}
+			m.Refresh()
+		})
+	}()
+}
+
+// Redo executes `jj redo` on the repository write queue and shows an Undo toast.
+func (m *Model) Redo() {
+	if m.svc == nil {
+		return
+	}
+	op := repo.WriteOp{
+		Label: "Redo",
+		Args:  jj.RedoArgs(),
+	}
+	ch := m.svc.Submit(context.Background(), op)
+	go func() {
+		res := <-ch
+		m.dispatch(func() {
+			if res.Err != nil {
+				if m.Toasts != nil {
+					m.Toasts.Push(res.Err.Error(), toast.SeverityError, "", nil)
+				}
+				return
+			}
+			if m.Toasts != nil {
+				m.Toasts.Push("Redid operation", toast.SeverityInfo, "Undo", func() {
+					m.Undo()
+				})
+			}
+			m.Refresh()
+		})
+	}()
+}
+
+// Close releases background repository services, toast timers, and watchers.
 func (m *Model) Close() {
+	if m.Toasts != nil {
+		m.Toasts.Close()
+	}
 	if m.svc != nil {
 		m.svc.Close()
 	}
@@ -672,6 +807,8 @@ func (m *Model) paletteItems() []command.Item {
 
 	items := []command.Item{
 		{ID: "refresh", Title: "Refresh Repository Log", Keywords: "reload sync", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyR}},
+		{ID: "undo", Title: "Undo Last Operation", Keywords: "undo revert op", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyZ}},
+		{ID: "redo", Title: "Redo Undone Operation", Keywords: "redo op", Shortcut: ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyZ}},
 		{ID: "focus-revset", Title: "Focus Revset Filter Bar", Keywords: "search filter revset", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyF}},
 		{ID: "jump-wc", Title: "Jump to Working Copy (@)", Keywords: "working copy current @"},
 		{ID: "toggle-diff", Title: layoutLabel, Keywords: "unified split diff", Shortcut: ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyD}},
@@ -703,6 +840,10 @@ func (m *Model) runCommand(id string) {
 	switch id {
 	case "refresh":
 		m.Refresh()
+	case "undo":
+		m.Undo()
+	case "redo":
+		m.Redo()
 	case "focus-revset":
 		if m.LogState.RevsetInputEl.Valid() {
 			m.LogState.RevsetInputEl.Focus()
@@ -751,12 +892,20 @@ func (m *Model) copyText(text string) {
 	}
 }
 
+// GetPost returns the configured UI-thread dispatcher safely.
+func (m *Model) GetPost() func(func()) {
+	m.postMu.RLock()
+	p := m.Post
+	m.postMu.RUnlock()
+	return p
+}
+
 func (m *Model) dispatch(fn func()) {
 	if fn == nil {
 		return
 	}
-	if m.Post != nil {
-		m.Post(fn)
+	if p := m.GetPost(); p != nil {
+		p(fn)
 		return
 	}
 	fn()

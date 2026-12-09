@@ -17,6 +17,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/start"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/toast"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/trust"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/workspace"
 )
@@ -157,6 +158,11 @@ func newTestWorkspaceService(
 		OnRepoChanged: func(repo.ChangeKind) {
 			if model != nil {
 				model.NotifyRepoChanged()
+			}
+		},
+		OnWarnings: func(ws []jj.WarningKind, stderr string) {
+			if model != nil {
+				model.NotifyWarnings(ws, stderr)
 			}
 		},
 	})
@@ -925,4 +931,139 @@ func TestWorkspace_ShortcutsPaletteCmdLogActivateAndFocusSafety(t *testing.T) {
 	}
 
 	assertZeroAppUntracked(t, tt)
+}
+
+func TestWorkspace_ToastStackUndoRedoAndWarnings(t *testing.T) {
+	// 1. Standalone toast stack cap (max 3) and auto-dismiss timer dispatched on UI goroutine.
+	dispCh := make(chan func(), 16)
+	st := toast.NewState(35*time.Millisecond, func(fn func()) {
+		dispCh <- fn
+	})
+	for i := 1; i <= 4; i++ {
+		st.Push("msg-"+string(rune('0'+i)), toast.SeverityInfo, "", nil)
+	}
+	items := st.Items.Peek()
+	if len(items) != 3 || items[0].Message != "msg-2" || items[2].Message != "msg-4" {
+		st.Close()
+		t.Fatalf("expected newest 3 toasts [msg-2..msg-4], got %+v", items)
+	}
+	deadline := time.After(time.Second)
+	for len(st.Items.Peek()) > 0 {
+		select {
+		case fn := <-dispCh:
+			fn()
+		case <-deadline:
+			st.Close()
+			t.Fatalf("expected auto-dismiss to clear toasts, got %+v", st.Items.Peek())
+		}
+	}
+	st.Close()
+
+	// 2. Workspace integration: write op -> Undo toast button -> Cmd+Z / Cmd+Shift+Z + focus guard + warning toast.
+	c1 := strings.Repeat("1", 40)
+	n1 := jj.CommitNode{
+		CommitID:    c1,
+		CommitShort: jj.Shortest{Prefix: "11", Rest: "111111"},
+		ChangeID:    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		ChangeShort: jj.Shortest{Prefix: "aa", Rest: "aaaaaa"},
+		WC:          true,
+		Subject:     "work in progress",
+	}
+
+	runner := &fakejj.Runner{
+		OnRead: func(_ context.Context, args ...string) (jj.Result, error) {
+			if len(args) >= 2 && args[0] == "op" && args[1] == "log" {
+				return jj.Result{Stdout: []byte("op10")}, nil
+			}
+			tpl := argAfter(args, "-T")
+			if strings.Contains(tpl, `\"description\":`) {
+				return jj.Result{Stdout: []byte(encodeDetailsLine(nodeToDetails(n1, "work in progress")))}, nil
+			}
+			return jj.Result{}, nil
+		},
+		OnWrite: func(_ context.Context, args ...string) (jj.Result, error) {
+			if len(args) >= 2 && args[0] == "bookmark" && args[1] == "move" {
+				return jj.Result{Stderr: []byte("Warning: Moving bookmarks backwards or sideways: main\n")}, nil
+			}
+			return jj.Result{}, nil
+		},
+		OnWriteStdin: func(_ context.Context, stdin []byte, args ...string) (jj.Result, error) {
+			return jj.Result{}, nil
+		},
+		OnStream: func(_ context.Context, fn jj.StreamFunc, args ...string) (jj.Result, error) {
+			_ = fn([]byte(encodeLogLine("@ ", n1)))
+			return jj.Result{}, nil
+		},
+	}
+
+	_, model := newTestWorkspaceService(t, jj.WorkspaceLayout{
+		WorkspaceRoot: "/tmp/toast-undo-repo",
+	}, runner)
+
+	tt := ui.NewTester(model.View, 1100, 720)
+	t.Cleanup(tt.Close)
+
+	waitUI(t, tt, "initial row rendered", func() bool {
+		return tt.HasExactText("work in progress")
+	})
+
+	countRecorded := func(cmd string) int {
+		n := 0
+		for _, c := range runner.RecordedCalls() {
+			if len(c) > 0 && c[0] == cmd {
+				n++
+			}
+		}
+		return n
+	}
+
+	// Undoable write shows completion toast with clickable Undo button.
+	model.RunWriteOp(repo.WriteOp{
+		Label:    "Describe change",
+		Args:     jj.DescribeStdinArgs(c1),
+		Stdin:    []byte("new description"),
+		HasStdin: true,
+		Undoable: true,
+	}, nil)
+	waitUI(t, tt, "describe completion toast", func() bool {
+		return tt.HasExactText("Describe change completed")
+	})
+	if err := tt.Click("Toast Undo"); err != nil {
+		t.Fatalf("click toast Undo: %v", err)
+	}
+	waitUI(t, tt, "undo toast after clicking Toast Undo", func() bool {
+		return countRecorded("undo") == 1 && tt.HasExactText("Undid last operation") && !tt.HasExactText("Describe change completed")
+	})
+
+	// Cmd+Shift+Z executes Redo; Cmd+Z executes Undo (only outside text fields).
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyZ)
+	waitUI(t, tt, "redo call via Cmd+Shift+Z", func() bool {
+		return countRecorded("redo") == 1
+	})
+	tt.Key(ui.Cmd, ui.KeyZ)
+	waitUI(t, tt, "undo call via Cmd+Z", func() bool {
+		return countRecorded("undo") == 2
+	})
+
+	// Focusing revset input protects typing/text-undo from hijacking Cmd+Z.
+	if err := tt.Focus("Revset (default, ::@, mine(), description(substring:\"...\"))"); err != nil {
+		t.Fatalf("focus revset bar: %v", err)
+	}
+	tt.Key(ui.Cmd, ui.KeyZ)
+	tt.Frame()
+	if countRecorded("undo") != 2 {
+		t.Fatalf("Cmd+Z inside focused revset input triggered jj undo! count=%d", countRecorded("undo"))
+	}
+
+	// Warning from write queue surfaces warning toast.
+	model.RunWriteOp(repo.WriteOp{
+		Label:    "Move bookmark",
+		Args:     jj.BookmarkMoveArgs("", c1, "main"),
+		Undoable: true,
+	}, nil)
+	waitUI(t, tt, "bookmark warning toast", func() bool {
+		return tt.HasExactText("Bookmark moved backwards or sideways")
+	})
+
+	assertZeroUntracked(t, tt)
 }

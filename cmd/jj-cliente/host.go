@@ -169,10 +169,15 @@ func (h *mygoHost) OpenRepoWindow(mgr *app.WindowManager, key string, layout jj.
 				wsModel.NotifyWatchWarning(msg)
 			}
 		},
+		OnWarnings: func(warnings []jj.WarningKind, stderr string) {
+			if wsModel != nil {
+				wsModel.NotifyWarnings(warnings, stderr)
+			}
+		},
 	})
 
 	openRepoFromWindow := func() {
-		post := wsModel.Post
+		post := wsModel.GetPost()
 		if post == nil {
 			post = mygo.RunOnMain
 		}
