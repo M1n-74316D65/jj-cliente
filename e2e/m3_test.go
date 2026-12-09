@@ -1,7 +1,9 @@
 package e2e_test
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,6 +18,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/hunkpicker"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/workspace"
 )
 
@@ -332,4 +335,459 @@ func TestE2E_M3_MergeFullDiffViaDiffDump(t *testing.T) {
 	if u := tt.Untracked(); len(u) != 0 {
 		t.Fatalf("unexpected untracked elements in merge diff view: %v", u)
 	}
+}
+
+type m3UIHarness struct {
+	jjBin   string
+	repoDir string
+	svc     *repo.Service
+	model   *workspace.Model
+	tt      *ui.Tester
+}
+
+func newM3UITest(t *testing.T, clienteBin string, prepare func(jjBin, repoDir string)) *m3UIHarness {
+	t.Helper()
+	jjBin, gitBin := requireJJAndGit(t)
+	tmpRoot := shortTempDir(t)
+	_, _, _ = setupIsolatedJJEnv(t, tmpRoot)
+
+	repoDir := filepath.Join(tmpRoot, "repo")
+	initColocatedJJ(t, jjBin, repoDir)
+	if prepare != nil {
+		prepare(jjBin, repoDir)
+	}
+	runRawJJ(t, jjBin, repoDir, "status")
+
+	layout, err := jj.ResolveWorkspace(repoDir)
+	if err != nil {
+		t.Fatalf("ResolveWorkspace: %v", err)
+	}
+	ver, err := jj.CheckBinaryVersion(t.Context(), jjBin)
+	if err != nil {
+		t.Fatalf("CheckBinaryVersion: %v", err)
+	}
+	runner := &jj.ExecRunner{
+		Bin:    jjBin,
+		Repo:   layout.WorkspaceRoot,
+		GitBin: gitBin,
+	}
+	svc := repo.NewService(repo.ServiceOptions{
+		Layout:     layout,
+		Version:    ver,
+		Runner:     runner,
+		ToolBinary: clienteBin,
+	})
+	prefs := app.NewAppPrefs(app.NewMemoryPrefsStore())
+	m := workspace.NewModel(svc, prefs, nil)
+	t.Cleanup(func() {
+		m.Close()
+		svc.Close()
+	})
+	tt := ui.NewTester(m.View, 1280, 900)
+	t.Cleanup(tt.Close)
+
+	waitLogReady(t, tt, m)
+	return &m3UIHarness{
+		jjBin:   jjBin,
+		repoDir: repoDir,
+		svc:     svc,
+		model:   m,
+		tt:      tt,
+	}
+}
+
+func writeOpCount(m *workspace.Model) int {
+	n := 0
+	for _, e := range m.CmdEntries.Peek() {
+		if e.IsWrite {
+			n++
+		}
+	}
+	return n
+}
+
+func currentWCRow(t *testing.T, m *workspace.Model) jj.LogRow {
+	t.Helper()
+	for _, r := range m.RawRows.Peek() {
+		if r.WC {
+			return r
+		}
+	}
+	t.Fatalf("working copy (@) row not found in RawRows")
+	return jj.LogRow{}
+}
+
+func waitInteractiveWriteDone(t *testing.T, tt *ui.Tester, m *workspace.Model, prevWrites int) {
+	t.Helper()
+	waitUIE2E(t, tt, fmt.Sprintf("interactive write > %d done", prevWrites), func() bool {
+		return !m.HunkPicker.Open.Peek() &&
+			writeOpCount(m) > prevWrites &&
+			!m.LoadingLog.Peek() &&
+			!m.LoadingRev.Peek()
+	})
+}
+
+func TestE2E_M3_InteractiveHunkPickerFlows(t *testing.T) {
+	clienteBin := buildClienteBin(t)
+
+	t.Run("split_one_of_two_files", func(t *testing.T) {
+		h := newM3UITest(t, clienteBin, func(jjBin, repoDir string) {
+			mustWriteFile(t, filepath.Join(repoDir, "alpha.txt"), "a1\n")
+			mustWriteFile(t, filepath.Join(repoDir, "beta.txt"), "b1\n")
+			runRawJJ(t, jjBin, repoDir, "commit", "-m", "base")
+			mustWriteFile(t, filepath.Join(repoDir, "alpha.txt"), "a2\n")
+			mustWriteFile(t, filepath.Join(repoDir, "beta.txt"), "b2\n")
+		})
+
+		prev := writeOpCount(h.model)
+		h.model.SplitRevision(currentWCRow(t, h.model), "part alpha")
+		waitUIE2E(t, h.tt, "hunk picker open for split", func() bool {
+			_, ok := h.tt.Find("Include beta.txt")
+			return h.model.HunkPicker.Open.Peek() && ok
+		})
+
+		if err := h.tt.Click("Include beta.txt"); err != nil {
+			t.Fatalf("Click Include beta.txt: %v", err)
+		}
+		if err := h.tt.Click("Apply"); err != nil {
+			t.Fatalf("Click Apply: %v", err)
+		}
+		waitInteractiveWriteDone(t, h.tt, h.model, prev)
+
+		descParent := strings.TrimSpace(runRawJJ(t, h.jjBin, h.repoDir, "log", "--ignore-working-copy", "--no-graph", "-r", "@-", "-T", "description"))
+		if descParent != "part alpha" {
+			t.Fatalf("expected parent description %q, got %q", "part alpha", descParent)
+		}
+		if got := runRawJJ(t, h.jjBin, h.repoDir, "file", "show", "--ignore-working-copy", "-r", "@-", jj.FilesetRootFile("alpha.txt")); got != "a2\n" {
+			t.Fatalf("@- alpha.txt = %q, want %q", got, "a2\n")
+		}
+		if got := runRawJJ(t, h.jjBin, h.repoDir, "file", "show", "--ignore-working-copy", "-r", "@-", jj.FilesetRootFile("beta.txt")); got != "b1\n" {
+			t.Fatalf("@- beta.txt = %q, want %q", got, "b1\n")
+		}
+		if got := runRawJJ(t, h.jjBin, h.repoDir, "file", "show", "--ignore-working-copy", "-r", "@", jj.FilesetRootFile("alpha.txt")); got != "a2\n" {
+			t.Fatalf("@ alpha.txt = %q, want %q", got, "a2\n")
+		}
+		if got := runRawJJ(t, h.jjBin, h.repoDir, "file", "show", "--ignore-working-copy", "-r", "@", jj.FilesetRootFile("beta.txt")); got != "b2\n" {
+			t.Fatalf("@ beta.txt = %q, want %q", got, "b2\n")
+		}
+	})
+
+	t.Run("squash_interactive_partial", func(t *testing.T) {
+		h := newM3UITest(t, clienteBin, func(jjBin, repoDir string) {
+			mustWriteFile(t, filepath.Join(repoDir, "a.txt"), "a1\n")
+			mustWriteFile(t, filepath.Join(repoDir, "b.txt"), "b1\n")
+			runRawJJ(t, jjBin, repoDir, "commit", "-m", "base")
+			mustWriteFile(t, filepath.Join(repoDir, "a.txt"), "a2\n")
+			mustWriteFile(t, filepath.Join(repoDir, "b.txt"), "b2\n")
+		})
+
+		prev := writeOpCount(h.model)
+		h.model.SquashInteractive(currentWCRow(t, h.model))
+		waitUIE2E(t, h.tt, "hunk picker open for squash -i", func() bool {
+			_, ok := h.tt.Find("Include b.txt")
+			return h.model.HunkPicker.Open.Peek() && ok
+		})
+
+		if err := h.tt.Click("Include b.txt"); err != nil {
+			t.Fatalf("Click Include b.txt: %v", err)
+		}
+		if err := h.tt.Click("Apply"); err != nil {
+			t.Fatalf("Click Apply: %v", err)
+		}
+		waitInteractiveWriteDone(t, h.tt, h.model, prev)
+
+		if got := runRawJJ(t, h.jjBin, h.repoDir, "file", "show", "--ignore-working-copy", "-r", "@-", jj.FilesetRootFile("a.txt")); got != "a2\n" {
+			t.Fatalf("@- a.txt = %q, want %q", got, "a2\n")
+		}
+		if got := runRawJJ(t, h.jjBin, h.repoDir, "file", "show", "--ignore-working-copy", "-r", "@-", jj.FilesetRootFile("b.txt")); got != "b1\n" {
+			t.Fatalf("@- b.txt = %q, want %q", got, "b1\n")
+		}
+		if got := runRawJJ(t, h.jjBin, h.repoDir, "file", "show", "--ignore-working-copy", "-r", "@", jj.FilesetRootFile("b.txt")); got != "b2\n" {
+			t.Fatalf("@ b.txt = %q, want %q", got, "b2\n")
+		}
+	})
+
+	t.Run("restore_interactive_partial", func(t *testing.T) {
+		h := newM3UITest(t, clienteBin, func(jjBin, repoDir string) {
+			mustWriteFile(t, filepath.Join(repoDir, "a.txt"), "a1\n")
+			mustWriteFile(t, filepath.Join(repoDir, "b.txt"), "b1\n")
+			runRawJJ(t, jjBin, repoDir, "commit", "-m", "base")
+			mustWriteFile(t, filepath.Join(repoDir, "a.txt"), "a2\n")
+			mustWriteFile(t, filepath.Join(repoDir, "b.txt"), "b2\n")
+		})
+
+		prev := writeOpCount(h.model)
+		h.model.RestoreInteractive(currentWCRow(t, h.model))
+		waitUIE2E(t, h.tt, "hunk picker open for restore -i", func() bool {
+			_, ok := h.tt.Find("Include b.txt")
+			return h.model.HunkPicker.Open.Peek() && ok
+		})
+
+		// Uncheck b.txt so it keeps @'s change (a2/b2 left), while a.txt stays checked to restore parent (a1).
+		if err := h.tt.Click("Include b.txt"); err != nil {
+			t.Fatalf("Click Include b.txt: %v", err)
+		}
+		if err := h.tt.Click("Apply"); err != nil {
+			t.Fatalf("Click Apply: %v", err)
+		}
+		waitInteractiveWriteDone(t, h.tt, h.model, prev)
+
+		if got := runRawJJ(t, h.jjBin, h.repoDir, "file", "show", "--ignore-working-copy", "-r", "@", jj.FilesetRootFile("a.txt")); got != "a1\n" {
+			t.Fatalf("@ a.txt = %q, want %q", got, "a1\n")
+		}
+		if got := runRawJJ(t, h.jjBin, h.repoDir, "file", "show", "--ignore-working-copy", "-r", "@", jj.FilesetRootFile("b.txt")); got != "b2\n" {
+			t.Fatalf("@ b.txt = %q, want %q", got, "b2\n")
+		}
+	})
+
+	t.Run("diffedit_partial_hunk", func(t *testing.T) {
+		makeMulti := func(h0, h1 string) string {
+			return strings.Join([]string{
+				"head",
+				h0,
+				"c01", "c02", "c03", "c04", "c05",
+				"c06", "c07", "c08", "c09", "c10",
+				h1,
+				"tail",
+			}, "\n") + "\n"
+		}
+		h := newM3UITest(t, clienteBin, func(jjBin, repoDir string) {
+			mustWriteFile(t, filepath.Join(repoDir, "multi.txt"), makeMulti("old-hunk-0", "old-hunk-1"))
+			runRawJJ(t, jjBin, repoDir, "commit", "-m", "base")
+			mustWriteFile(t, filepath.Join(repoDir, "multi.txt"), makeMulti("new-hunk-0", "new-hunk-1"))
+		})
+
+		prev := writeOpCount(h.model)
+		h.model.DiffEditRevision(currentWCRow(t, h.model))
+		waitUIE2E(t, h.tt, "hunk picker open for diffedit", func() bool {
+			return h.model.HunkPicker.Open.Peek() && len(h.model.HunkPicker.Files.Peek()) == 1
+		})
+
+		entry := h.model.HunkPicker.Files.Peek()[0]
+		hunkpicker.RevertHunk(entry, 0)
+		h.tt.Frame()
+		if err := h.tt.Click("Apply"); err != nil {
+			t.Fatalf("Click Apply: %v", err)
+		}
+		waitInteractiveWriteDone(t, h.tt, h.model, prev)
+
+		got := runRawJJ(t, h.jjBin, h.repoDir, "file", "show", "--ignore-working-copy", "-r", "@", jj.FilesetRootFile("multi.txt"))
+		if !strings.Contains(got, "old-hunk-0") || !strings.Contains(got, "new-hunk-1") || strings.Contains(got, "new-hunk-0") {
+			t.Fatalf("unexpected multi.txt after partial hunk revert:\n%s", got)
+		}
+	})
+
+	t.Run("cancel_all_four_zero_ops", func(t *testing.T) {
+		h := newM3UITest(t, clienteBin, func(jjBin, repoDir string) {
+			mustWriteFile(t, filepath.Join(repoDir, "a.txt"), "a1\n")
+			mustWriteFile(t, filepath.Join(repoDir, "b.txt"), "b1\n")
+			runRawJJ(t, jjBin, repoDir, "commit", "-m", "base")
+			mustWriteFile(t, filepath.Join(repoDir, "a.txt"), "a2\n")
+			mustWriteFile(t, filepath.Join(repoDir, "b.txt"), "b2\n")
+		})
+
+		opBefore := strings.TrimSpace(runRawJJ(t, h.jjBin, h.repoDir, "op", "log", "--ignore-working-copy", "--no-graph", "--limit", "1", "-T", "id"))
+		row := currentWCRow(t, h.model)
+
+		steps := []struct {
+			name string
+			fn   func()
+		}{
+			{"split", func() { h.model.SplitRevision(row, "cancelled") }},
+			{"squash_i", func() { h.model.SquashInteractive(row) }},
+			{"restore_i", func() { h.model.RestoreInteractive(row) }},
+			{"diffedit", func() { h.model.DiffEditRevision(row) }},
+		}
+		for _, st := range steps {
+			prev := writeOpCount(h.model)
+			st.fn()
+			waitUIE2E(t, h.tt, "hunk picker open for "+st.name, func() bool {
+				return h.model.HunkPicker.Open.Peek()
+			})
+			if err := h.tt.Click("Cancel"); err != nil {
+				t.Fatalf("%s Click Cancel: %v", st.name, err)
+			}
+			waitInteractiveWriteDone(t, h.tt, h.model, prev)
+			opAfter := strings.TrimSpace(runRawJJ(t, h.jjBin, h.repoDir, "op", "log", "--ignore-working-copy", "--no-graph", "--limit", "1", "-T", "id"))
+			if opAfter != opBefore {
+				t.Fatalf("%s Cancel recorded op: before=%q after=%q", st.name, opBefore, opAfter)
+			}
+		}
+	})
+
+	t.Run("review_focus_3_binary_symlink_exec_crlf", func(t *testing.T) {
+		makeCRLF := func(h0, h1 string) []byte {
+			return []byte(strings.Join([]string{
+				"header",
+				h0,
+				"c01", "c02", "c03", "c04", "c05",
+				"c06", "c07", "c08", "c09", "c10",
+				h1,
+				"footer",
+			}, "\r\n") + "\r\n")
+		}
+		binV1 := []byte{0x00, 0x01, 0x02}
+		binV2 := []byte{0x00, 0xfe, 0xff, 'B'}
+		crlfV1 := makeCRLF("old-hunk-0", "old-hunk-1")
+		crlfV2 := makeCRLF("new-hunk-0", "new-hunk-1")
+
+		h := newM3UITest(t, clienteBin, func(jjBin, repoDir string) {
+			if err := os.WriteFile(filepath.Join(repoDir, "bin.dat"), binV1, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(repoDir, "win.txt"), crlfV1, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(repoDir, "run.sh"), []byte("#!/bin/sh\necho v1\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if runtime.GOOS != "windows" {
+				if err := os.Symlink("target_v1", filepath.Join(repoDir, "link.txt")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runRawJJ(t, jjBin, repoDir, "commit", "-m", "base")
+
+			if err := os.WriteFile(filepath.Join(repoDir, "bin.dat"), binV2, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(repoDir, "win.txt"), crlfV2, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(repoDir, "run.sh"), []byte("#!/bin/sh\necho v2\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if runtime.GOOS != "windows" {
+				if err := os.Chmod(filepath.Join(repoDir, "run.sh"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if runtime.GOOS != "windows" {
+				_ = os.Remove(filepath.Join(repoDir, "link.txt"))
+				if err := os.Symlink("target_v2", filepath.Join(repoDir, "link.txt")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+
+		// Pass 1: revert hunk 0 of win.txt while keeping bin.dat, run.sh (+x), and link.txt intact.
+		pass1Row := currentWCRow(t, h.model)
+		prev := writeOpCount(h.model)
+		h.model.DiffEditRevision(pass1Row)
+		waitUIE2E(t, h.tt, "RF#3 pass 1 open", func() bool {
+			return h.model.HunkPicker.Open.Peek() && len(h.model.HunkPicker.Files.Peek()) >= 3
+		})
+
+		var winEntry *hunkpicker.FileEntry
+		for _, f := range h.model.HunkPicker.Files.Peek() {
+			if f.Path == "win.txt" {
+				winEntry = f
+				break
+			}
+		}
+		if winEntry == nil {
+			t.Fatal("missing win.txt in HunkPicker")
+		}
+		hunkpicker.RevertHunk(winEntry, 0)
+		h.tt.Frame()
+		if err := h.tt.Click("Apply"); err != nil {
+			t.Fatalf("Pass 1 Apply: %v", err)
+		}
+		waitInteractiveWriteDone(t, h.tt, h.model, prev)
+		waitUIE2E(t, h.tt, "RF#3 pass 1 refreshed @", func() bool {
+			if h.model.LoadingLog.Peek() {
+				return false
+			}
+			for _, r := range h.model.RawRows.Peek() {
+				if r.WC {
+					return r.CommitID != pass1Row.CommitID
+				}
+			}
+			return false
+		})
+
+		gotBin, err := os.ReadFile(filepath.Join(h.repoDir, "bin.dat"))
+		if err != nil || !bytes.Equal(gotBin, binV2) {
+			t.Fatalf("bin.dat mismatch: got=%v want=%v err=%v", gotBin, binV2, err)
+		}
+		gotWin, err := os.ReadFile(filepath.Join(h.repoDir, "win.txt"))
+		if err != nil {
+			t.Fatalf("read win.txt: %v", err)
+		}
+		wantWin := makeCRLF("old-hunk-0", "new-hunk-1")
+		if !bytes.Equal(gotWin, wantWin) {
+			t.Fatalf("win.txt CRLF mismatch:\ngot:  %q\nwant: %q", gotWin, wantWin)
+		}
+		if runtime.GOOS != "windows" {
+			shInfo, err := os.Lstat(filepath.Join(h.repoDir, "run.sh"))
+			if err != nil || shInfo.Mode().Perm()&0o111 == 0 {
+				t.Fatalf("run.sh lost +x bit: mode=%v err=%v", shInfo, err)
+			}
+			linkInfo, err := os.Lstat(filepath.Join(h.repoDir, "link.txt"))
+			if err != nil || linkInfo.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("link.txt is not symlink after pass 1: info=%v err=%v", linkInfo, err)
+			}
+			tgt, err := os.Readlink(filepath.Join(h.repoDir, "link.txt"))
+			if err != nil || tgt != "target_v2" {
+				t.Fatalf("link.txt target = %q, want target_v2 (err=%v)", tgt, err)
+			}
+		}
+
+		// Pass 2: uncheck bin.dat (and link.txt on non-Windows) and verify both revert cleanly.
+		pass2Row := currentWCRow(t, h.model)
+		prev2 := writeOpCount(h.model)
+		h.model.DiffEditRevision(pass2Row)
+		waitUIE2E(t, h.tt, "RF#3 pass 2 open", func() bool {
+			_, ok := h.tt.Find("Include bin.dat")
+			return h.model.HunkPicker.Open.Peek() && ok
+		})
+		if err := h.tt.Click("Include bin.dat"); err != nil {
+			t.Fatalf("uncheck bin.dat: %v", err)
+		}
+		h.tt.Frame()
+		for _, f := range h.model.HunkPicker.Files.Peek() {
+			if f.Path == "bin.dat" && f.Check.Peek() != ui.CheckOff {
+				t.Fatalf("bin.dat check=%v after Click('Include bin.dat'), want CheckOff", f.Check.Peek())
+			}
+		}
+		if runtime.GOOS != "windows" {
+			if err := h.tt.Click("Include link.txt"); err != nil {
+				t.Fatalf("uncheck link.txt: %v", err)
+			}
+			h.tt.Frame()
+		}
+		if err := h.tt.Click("Apply"); err != nil {
+			t.Fatalf("Pass 2 Apply: %v", err)
+		}
+		waitInteractiveWriteDone(t, h.tt, h.model, prev2)
+		waitUIE2E(t, h.tt, "RF#3 pass 2 refreshed @", func() bool {
+			if h.model.LoadingLog.Peek() {
+				return false
+			}
+			for _, r := range h.model.RawRows.Peek() {
+				if r.WC {
+					return r.CommitID != pass2Row.CommitID
+				}
+			}
+			return false
+		})
+
+		gotBin2, err := os.ReadFile(filepath.Join(h.repoDir, "bin.dat"))
+		if err != nil || !bytes.Equal(gotBin2, binV1) {
+			t.Fatalf("reverted bin.dat mismatch: got=%v want=%v err=%v", gotBin2, binV1, err)
+		}
+		if runtime.GOOS != "windows" {
+			linkInfo, err := os.Lstat(filepath.Join(h.repoDir, "link.txt"))
+			if err != nil || linkInfo.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("link.txt is not symlink after revert: info=%v err=%v", linkInfo, err)
+			}
+			tgt, err := os.Readlink(filepath.Join(h.repoDir, "link.txt"))
+			if err != nil || tgt != "target_v1" {
+				t.Fatalf("reverted link.txt target = %q, want target_v1 (err=%v)", tgt, err)
+			}
+		}
+		if u := h.tt.Untracked(); len(u) != 0 {
+			t.Fatalf("untracked UI elements in interactive flow: %v", u)
+		}
+	})
 }

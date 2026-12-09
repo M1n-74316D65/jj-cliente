@@ -244,6 +244,45 @@ func SquashArgs(from []string, into, msg string, useDestMsg, keepEmptied bool) [
 	return args
 }
 
+// SplitArgs builds `jj split -r <commitID> --tool jj-cliente [-m <msg>] [-p]`.
+func SplitArgs(commitID, msg string, parallel bool) []string {
+	args := []string{"split", "-r", commitID, "--tool", "jj-cliente"}
+	if msg != "" {
+		args = append(args, "-m", msg)
+	}
+	if parallel {
+		args = append(args, "-p")
+	}
+	return args
+}
+
+// SquashInteractiveArgs builds `jj squash` with `--tool jj-cliente`.
+func SquashInteractiveArgs(from []string, into, msg string, useDestMsg, keepEmptied bool) []string {
+	args := SquashArgs(from, into, msg, useDestMsg, keepEmptied)
+	return append(args, "--tool", "jj-cliente")
+}
+
+// RestoreInteractiveArgs builds `jj restore ... --tool jj-cliente`.
+func RestoreInteractiveArgs(from, into, changesIn string) []string {
+	args := []string{"restore"}
+	if changesIn != "" {
+		args = append(args, "-c", changesIn)
+	} else {
+		if from != "" {
+			args = append(args, "-f", from)
+		}
+		if into != "" {
+			args = append(args, "-t", into)
+		}
+	}
+	return append(args, "--tool", "jj-cliente")
+}
+
+// DiffEditArgs builds `jj diffedit -r <commitID> --tool jj-cliente`.
+func DiffEditArgs(commitID string) []string {
+	return []string{"diffedit", "-r", commitID, "--tool", "jj-cliente"}
+}
+
 // RebaseMode selects how source revisions are matched in `jj rebase`.
 type RebaseMode string
 

@@ -73,26 +73,30 @@ type State struct {
 	RevsetInputEl ui.Element
 	ListEl        ui.Element
 
-	OnApplyRevset       func(revset string)
-	OnLoadMore          func(lastVisible int)
-	OnActivateRow       func(item LogItem)
-	OnCopyText          func(text string)
-	OnCompareWithWC     func(commitID string)
-	OnShowAncestors     func(commitID string)
-	OnNewChild          func(commitID string)
-	OnNewMerge          func(commitIDs []string)
-	OnNewAfter          func(commitID string)
-	OnNewBefore         func(commitID string)
-	OnEdit              func(row jj.LogRow)
-	OnAbandon           func(rows []jj.LogRow, confirm bool)
-	OnDuplicate         func(commitIDs []string)
-	OnRevert            func(commitIDs []string)
-	OnRestoreFromParent func(row jj.LogRow)
-	OnParallelize       func(commitIDs []string)
-	OnSimplifyParents   func(commitIDs []string)
-	OnSquashIntoParent  func(row jj.LogRow)
-	OnOpenRebase        func(commitIDs []string)
-	OnResolveDivergence func(changeID, commitID string)
+	OnApplyRevset        func(revset string)
+	OnLoadMore           func(lastVisible int)
+	OnActivateRow        func(item LogItem)
+	OnCopyText           func(text string)
+	OnCompareWithWC      func(commitID string)
+	OnShowAncestors      func(commitID string)
+	OnNewChild           func(commitID string)
+	OnNewMerge           func(commitIDs []string)
+	OnNewAfter           func(commitID string)
+	OnNewBefore          func(commitID string)
+	OnEdit               func(row jj.LogRow)
+	OnAbandon            func(rows []jj.LogRow, confirm bool)
+	OnDuplicate          func(commitIDs []string)
+	OnRevert             func(commitIDs []string)
+	OnRestoreFromParent  func(row jj.LogRow)
+	OnParallelize        func(commitIDs []string)
+	OnSimplifyParents    func(commitIDs []string)
+	OnSquashIntoParent   func(row jj.LogRow)
+	OnSplit              func(row jj.LogRow)
+	OnSquashInteractive  func(row jj.LogRow)
+	OnRestoreInteractive func(row jj.LogRow)
+	OnDiffEdit           func(row jj.LogRow)
+	OnOpenRebase         func(commitIDs []string)
+	OnResolveDivergence  func(changeID, commitID string)
 
 	HoverTargetCommit *ui.Signal[string]
 	HoverZone         *ui.Signal[DropZone]
@@ -277,6 +281,13 @@ func View(st *State) {
 				}
 				return false
 			}
+			if e.Key == ui.KeyS && e.Mods == ui.Shift {
+				if it, ok := selectedItem(st); ok && !it.Row.IsRoot() && !it.Row.Immutable && st.OnSplit != nil {
+					st.OnSplit(it.Row)
+					return true
+				}
+				return false
+			}
 			if e.Mods != 0 {
 				return false
 			}
@@ -443,6 +454,26 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 		m.Item("Squash into parent").Disabled(isRoot || row.Immutable || !hasParent || st.OnSquashIntoParent == nil).OnClick(func() {
 			if st.OnSquashIntoParent != nil {
 				st.OnSquashIntoParent(row)
+			}
+		})
+		m.Item("Split…").Disabled(isRoot || row.Immutable || st.OnSplit == nil).OnClick(func() {
+			if st.OnSplit != nil {
+				st.OnSplit(row)
+			}
+		})
+		m.Item("Squash interactively…").Disabled(isRoot || row.Immutable || !hasParent || st.OnSquashInteractive == nil).OnClick(func() {
+			if st.OnSquashInteractive != nil {
+				st.OnSquashInteractive(row)
+			}
+		})
+		m.Item("Restore interactively…").Disabled(isRoot || row.Immutable || !hasParent || st.OnRestoreInteractive == nil).OnClick(func() {
+			if st.OnRestoreInteractive != nil {
+				st.OnRestoreInteractive(row)
+			}
+		})
+		m.Item("Diff edit…").Disabled(isRoot || row.Immutable || st.OnDiffEdit == nil).OnClick(func() {
+			if st.OnDiffEdit != nil {
+				st.OnDiffEdit(row)
 			}
 		})
 		m.Item("Rebase…").Disabled(hasRoot || hasImm || st.OnOpenRebase == nil).OnClick(func() {

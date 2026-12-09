@@ -59,11 +59,7 @@ func envLookup(env []string, key string) (string, bool) {
 
 func sendBridgeReq(t *testing.T, sock string, req bridge.Request) (bridge.Response, error) {
 	t.Helper()
-	network := "unix"
-	if strings.Contains(sock, ":") && !strings.HasPrefix(sock, "/") {
-		network = "tcp"
-	}
-	conn, err := net.DialTimeout(network, sock, 3*time.Second)
+	conn, err := net.DialTimeout("unix", sock, 3*time.Second)
 	if err != nil {
 		return bridge.Response{}, err
 	}

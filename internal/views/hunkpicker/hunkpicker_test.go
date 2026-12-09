@@ -88,6 +88,11 @@ func TestHunkPicker_TextHunksCRLFUncheckAndNonTextPreservation(t *testing.T) {
 		}
 	}
 
+	// 7. Right-only JJ-INSTRUCTIONS helper written by jj must be excluded.
+	if err := os.WriteFile(filepath.Join(rightDir, "JJ-INSTRUCTIONS"), []byte("jj instructions\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	st := hunkpicker.NewState()
 	applied := false
 	st.OnApply = func() error {
@@ -96,6 +101,11 @@ func TestHunkPicker_TextHunksCRLFUncheckAndNonTextPreservation(t *testing.T) {
 	}
 	if err := st.Load("Diff Edit", "Pick hunks to keep", leftDir, rightDir); err != nil {
 		t.Fatalf("Load: %v", err)
+	}
+	for _, f := range st.Files.Peek() {
+		if f.Path == "JJ-INSTRUCTIONS" {
+			t.Fatalf("unexpected JJ-INSTRUCTIONS entry in hunkpicker files")
+		}
 	}
 
 	tt := ui.NewTester(func() {
@@ -279,5 +289,72 @@ func TestHunkPicker_CancelLeavesRightDirUntouched(t *testing.T) {
 	}
 	if u := tt.Untracked(); len(u) != 0 {
 		t.Fatalf("untracked UI elements: %v", u)
+	}
+}
+
+func TestHunkPicker_ThreeDirReadOnlyRightWritesToOutput(t *testing.T) {
+	leftDir := t.TempDir()
+	rightDir := t.TempDir()
+	outputDir := t.TempDir()
+
+	leftContent := "h0-old\nc1\nc2\nc3\nc4\nc5\nc6\nh1-old\n"
+	rightContent := "h0-new\nc1\nc2\nc3\nc4\nc5\nc6\nh1-new\n"
+	if err := os.WriteFile(filepath.Join(leftDir, "keep.txt"), []byte(leftContent), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rightDir, "keep.txt"), []byte(rightContent), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outputDir, "keep.txt"), []byte(rightContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leftDir, "drop.txt"), []byte("l\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rightDir, "drop.txt"), []byte("r\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outputDir, "drop.txt"), []byte("r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(rightDir, 0o555)
+		t.Cleanup(func() { _ = os.Chmod(rightDir, 0o755) })
+	}
+
+	st := hunkpicker.NewState()
+	if err := st.LoadWithOutput("Diff Edit", "3-dir", leftDir, rightDir, outputDir); err != nil {
+		t.Fatalf("LoadWithOutput: %v", err)
+	}
+	for _, f := range st.Files.Peek() {
+		switch f.Path {
+		case "keep.txt":
+			hunkpicker.RevertHunk(f, 0)
+		case "drop.txt":
+			hunkpicker.ToggleFileCheck(f)
+		}
+	}
+	if err := st.ApplyToRightDir(); err != nil {
+		t.Fatalf("ApplyToRightDir (to outputDir): %v", err)
+	}
+
+	gotKeep, err := os.ReadFile(filepath.Join(outputDir, "keep.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotKeep) != "h0-old\nc1\nc2\nc3\nc4\nc5\nc6\nh1-new\n" {
+		t.Fatalf("outputDir/keep.txt = %q", gotKeep)
+	}
+	gotDrop, err := os.ReadFile(filepath.Join(outputDir, "drop.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotDrop) != "l\n" {
+		t.Fatalf("outputDir/drop.txt = %q, want %q", gotDrop, "l\n")
+	}
+	// Verify read-only rightDir remained strictly unmodified.
+	origRightKeep, err := os.ReadFile(filepath.Join(rightDir, "keep.txt"))
+	if err != nil || string(origRightKeep) != rightContent {
+		t.Fatalf("rightDir/keep.txt unexpectedly modified: %q err=%v", origRightKeep, err)
 	}
 }

@@ -60,6 +60,7 @@ type State struct {
 	Subtitle     *ui.Signal[string]
 	LeftDir      string
 	RightDir     string
+	OutputDir    string
 	Files        *ui.Signal[[]*FileEntry]
 	SelectedPath *ui.Signal[string]
 	Layout       *ui.Signal[editor.DiffLayout]
@@ -205,6 +206,9 @@ func LoadDirs(leftDir, rightDir string, layout editor.DiffLayout) ([]*FileEntry,
 	for _, p := range paths {
 		l, hasL := leftMap[p]
 		r, hasR := rightMap[p]
+		if p == "JJ-INSTRUCTIONS" && !hasL {
+			continue
+		}
 		if hasL && hasR {
 			if l.isSym && r.isSym && l.link == r.link {
 				continue
@@ -278,8 +282,13 @@ func LoadDirs(leftDir, rightDir string, layout editor.DiffLayout) ([]*FileEntry,
 	return out, nil
 }
 
-// Load populates st from leftDir/rightDir and opens the Hunk Picker modal.
+// Load populates st from leftDir/rightDir (editing rightDir in place) and opens the modal.
 func (st *State) Load(title, subtitle, leftDir, rightDir string) error {
+	return st.LoadWithOutput(title, subtitle, leftDir, rightDir, rightDir)
+}
+
+// LoadWithOutput populates st from leftDir/rightDir and writes applied edits into outputDir.
+func (st *State) LoadWithOutput(title, subtitle, leftDir, rightDir, outputDir string) error {
 	if st == nil {
 		return fmt.Errorf("hunkpicker: nil state")
 	}
@@ -287,11 +296,15 @@ func (st *State) Load(title, subtitle, leftDir, rightDir string) error {
 	if err != nil {
 		return err
 	}
+	if strings.TrimSpace(outputDir) == "" {
+		outputDir = rightDir
+	}
 	st.resolved = false
 	st.Title.Set(title)
 	st.Subtitle.Set(subtitle)
 	st.LeftDir = leftDir
 	st.RightDir = rightDir
+	st.OutputDir = outputDir
 	st.Files.Set(entries)
 	if len(entries) > 0 {
 		st.SelectedPath.Set(entries[0].Path)
@@ -405,53 +418,65 @@ func RestoreFile(e *FileEntry) {
 	applyCheckStateToDiff(e)
 }
 
+func writableExecMode(m os.FileMode) os.FileMode {
+	p := m.Perm()
+	if p == 0 {
+		return 0o644
+	}
+	return (p & 0o777) | 0o200
+}
+
 // ApplyToRightDir persists unchecked reverts and partial hunk edits back into
-// st.RightDir while leaving untouched files and CheckOn non-text files intact.
+// st.OutputDir (or st.RightDir when OutputDir is empty) while leaving untouched
+// files and CheckOn non-text files intact.
 func (st *State) ApplyToRightDir() error {
 	if st == nil {
 		return fmt.Errorf("hunkpicker: nil state")
 	}
+	targetDir := st.OutputDir
+	if strings.TrimSpace(targetDir) == "" {
+		targetDir = st.RightDir
+	}
 	for _, e := range st.Files.Peek() {
-		rightPath := filepath.Join(st.RightDir, filepath.FromSlash(e.Path))
+		targetPath := filepath.Join(targetDir, filepath.FromSlash(e.Path))
 		chk := e.Check.Peek()
 
 		if chk == ui.CheckOff {
-			if err := os.Remove(rightPath); err != nil && !os.IsNotExist(err) {
+			_ = os.Chmod(targetPath, 0o600)
+			if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
 				return fmt.Errorf("remove %s: %w", e.Path, err)
 			}
 			if !e.LeftExists {
 				continue
 			}
-			if err := os.MkdirAll(filepath.Dir(rightPath), 0o755); err != nil {
+			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 				return fmt.Errorf("mkdir %s: %w", e.Path, err)
 			}
 			if e.LeftMode&os.ModeSymlink != 0 {
-				if err := os.Symlink(e.LeftLink, rightPath); err != nil {
+				if err := os.Symlink(e.LeftLink, targetPath); err != nil {
 					return fmt.Errorf("symlink %s: %w", e.Path, err)
 				}
 				continue
 			}
-			mode := e.LeftMode.Perm()
-			if mode == 0 {
-				mode = 0o644
-			}
-			if err := os.WriteFile(rightPath, e.LeftBytes, mode); err != nil {
+			mode := writableExecMode(e.LeftMode)
+			if err := os.WriteFile(targetPath, e.LeftBytes, mode); err != nil {
 				return fmt.Errorf("write reverted %s: %w", e.Path, err)
 			}
 			if runtime.GOOS != "windows" {
-				if err := os.Chmod(rightPath, mode); err != nil {
+				if err := os.Chmod(targetPath, mode); err != nil {
 					return fmt.Errorf("chmod %s: %w", e.Path, err)
 				}
 			}
 			continue
 		}
 
-		// CheckOn or CheckMixed: non-text entries remain completely untouched in rightDir.
+		// CheckOn or CheckMixed: non-text entries remain completely untouched in targetDir.
 		if e.Kind != FileKindText || e.Diff == nil {
 			continue
 		}
 		if !e.RightExists && chk == ui.CheckOn && !e.Dirty {
-			if err := os.Remove(rightPath); err != nil && !os.IsNotExist(err) {
+			_ = os.Chmod(targetPath, 0o600)
+			if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
 				return fmt.Errorf("remove %s: %w", e.Path, err)
 			}
 			continue
@@ -459,10 +484,14 @@ func (st *State) ApplyToRightDir() error {
 		if !e.Dirty && e.Diff.New.String() == e.InitialNewStr {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(rightPath), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 			return fmt.Errorf("mkdir %s: %w", e.Path, err)
 		}
-		f, err := os.OpenFile(rightPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		_ = os.Chmod(targetPath, 0o600)
+		if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("replace %s: %w", e.Path, err)
+		}
+		f, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 		if err != nil {
 			return fmt.Errorf("open %s: %w", e.Path, err)
 		}
@@ -474,15 +503,13 @@ func (st *State) ApplyToRightDir() error {
 		if closeErr != nil {
 			return fmt.Errorf("close %s: %w", e.Path, closeErr)
 		}
-		mode := e.RightMode.Perm()
-		if mode == 0 {
-			mode = e.LeftMode.Perm()
+		rawMode := e.RightMode
+		if rawMode.Perm() == 0 {
+			rawMode = e.LeftMode
 		}
-		if mode == 0 {
-			mode = 0o644
-		}
+		mode := writableExecMode(rawMode)
 		if runtime.GOOS != "windows" {
-			if err := os.Chmod(rightPath, mode); err != nil {
+			if err := os.Chmod(targetPath, mode); err != nil {
 				return fmt.Errorf("chmod %s: %w", e.Path, err)
 			}
 		}

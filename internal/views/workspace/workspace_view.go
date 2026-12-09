@@ -18,6 +18,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/M1n-74316D65/jj-cliente/internal/app"
+	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
 	"github.com/M1n-74316D65/jj-cliente/internal/graph"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
@@ -28,6 +29,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/views/details"
 	diffview "github.com/M1n-74316D65/jj-cliente/internal/views/diff"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/divergence"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/hunkpicker"
 	logview "github.com/M1n-74316D65/jj-cliente/internal/views/log"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/rebase"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/toast"
@@ -40,8 +42,10 @@ const (
 
 // Model coordinates all reactive UI state for one open repository window.
 type Model struct {
-	svc   *repo.Service
-	prefs *app.AppPrefs
+	svc    *repo.Service
+	prefs  *app.AppPrefs
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	postMu sync.RWMutex
 	Post   func(fn func())
@@ -91,6 +95,7 @@ type Model struct {
 	DivergenceState *divergence.State
 	RebaseState     *rebase.State
 	DiffState       *diffview.State
+	HunkPicker      *hunkpicker.State
 
 	OnOpenRepoDialog func()
 	OnCopyOverride   func(string)
@@ -148,9 +153,14 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 	pal.Placeholder = "Type a command or revset preset…"
 	pal.EmptyText = "No matching commands"
 
+	ctx, cancel := context.WithCancel(context.Background())
+
 	m := &Model{
 		svc:                svc,
 		prefs:              prefs,
+		ctx:                ctx,
+		cancel:             cancel,
+		HunkPicker:         hunkpicker.NewState(),
 		Rows:               ui.NewSignalFunc([]logview.LogItem(nil), nil),
 		RawRows:            ui.NewSignalFunc([]jj.LogRow(nil), nil),
 		LogLimit:           ui.NewSignal(defaultLogLimit),
@@ -322,6 +332,22 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		},
 		OnSquashIntoParent: func(row jj.LogRow) {
 			m.SquashIntoParent(row)
+		},
+		OnSplit: func(row jj.LogRow) {
+			msg := strings.TrimSpace(row.Subject)
+			if msg == "" {
+				msg = "split"
+			}
+			m.SplitRevision(row, msg)
+		},
+		OnSquashInteractive: func(row jj.LogRow) {
+			m.SquashInteractive(row)
+		},
+		OnRestoreInteractive: func(row jj.LogRow) {
+			m.RestoreInteractive(row)
+		},
+		OnDiffEdit: func(row jj.LogRow) {
+			m.DiffEditRevision(row)
 		},
 		OnOpenRebase: func(commitIDs []string) {
 			m.OpenRebase(commitIDs)
@@ -584,6 +610,7 @@ func (m *Model) View() {
 	toast.View(m.Toasts)
 	divergence.View(m.DivergenceState)
 	rebase.View(m.RebaseState)
+	hunkpicker.View(m.HunkPicker)
 	command.Palette(m.Palette, m.paletteItems, m.runCommand)
 	ui.AlertDialog(m.immEditDialogOpen, "Revision is immutable", m.immEditDialogMsg,
 		ui.AlertButton{Label: "Cancel"},
@@ -840,6 +867,194 @@ func (m *Model) RunWriteOp(op repo.WriteOp, onSuccess func(repo.WriteResult)) {
 			m.Refresh()
 		})
 	}()
+}
+
+// RunInteractiveTool submits an interactive jj operation via SubmitInteractive,
+// presents HunkPicker for diffedit requests on the UI thread, and reports the
+// completed or cancelled outcome via Toasts and onSuccess.
+func (m *Model) RunInteractiveTool(label, title, subtitle string, op repo.WriteOp, onSuccess func(repo.WriteResult)) {
+	if m.svc == nil {
+		return
+	}
+	ctx := m.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	resCh := m.svc.SubmitInteractive(ctx, op, func(hctx context.Context, req bridge.Request) bridge.Response {
+		if req.Kind != "diffedit" || len(req.Args) < 2 {
+			return bridge.Response{OK: false, Error: "unsupported interactive tool: " + req.Kind}
+		}
+		respCh := make(chan bridge.Response, 1)
+		var sendOnce sync.Once
+		sendResp := func(r bridge.Response) {
+			sendOnce.Do(func() {
+				respCh <- r
+			})
+		}
+		m.dispatch(func() {
+			if hctx.Err() != nil || m.HunkPicker == nil {
+				sendResp(bridge.Response{OK: false, Error: "bridge cancelled"})
+				return
+			}
+			outputDir := req.Args[1]
+			if len(req.Args) >= 3 && strings.TrimSpace(req.Args[2]) != "" {
+				outputDir = req.Args[2]
+			}
+			if err := m.HunkPicker.LoadWithOutput(title, subtitle, req.Args[0], req.Args[1], outputDir); err != nil {
+				sendResp(bridge.Response{OK: false, Error: err.Error()})
+				return
+			}
+			m.HunkPicker.OnApply = func() error {
+				sendResp(bridge.Response{OK: true})
+				return nil
+			}
+			m.HunkPicker.OnCancel = func() {
+				sendResp(bridge.Response{OK: false, Error: "cancelled by user"})
+			}
+		})
+		select {
+		case resp := <-respCh:
+			return resp
+		case <-hctx.Done():
+			m.dispatch(func() {
+				if m.HunkPicker != nil {
+					m.HunkPicker.Close()
+				}
+			})
+			return bridge.Response{OK: false, Error: "bridge cancelled"}
+		}
+	})
+	go func() {
+		res := <-resCh
+		m.dispatch(func() {
+			if res.Err != nil {
+				errText := res.Err.Error()
+				stderrText := string(res.Res.Stderr)
+				if strings.Contains(errText, "cancelled by user") || strings.Contains(stderrText, "cancelled by user") {
+					if m.Toasts != nil && label != "" {
+						m.Toasts.Push(label+" cancelled", toast.SeverityInfo, "", nil)
+					}
+					return
+				}
+				if m.Toasts != nil {
+					m.Toasts.Push(errText, toast.SeverityError, "", nil)
+				}
+				return
+			}
+			if op.Undoable && op.Label != "" && m.Toasts != nil {
+				m.Toasts.Push(op.Label+" completed", toast.SeverityInfo, "Undo", func() {
+					m.Undo()
+				})
+			}
+			if onSuccess != nil {
+				onSuccess(res)
+			}
+			m.Refresh()
+		})
+	}()
+}
+
+// SplitRevision runs `jj split -r <id> --tool jj-cliente` via Hunk Picker.
+func (m *Model) SplitRevision(row jj.LogRow, msg string) {
+	if m.svc == nil || row.CommitID == "" || row.IsRoot() || row.Immutable {
+		return
+	}
+	m.RunInteractiveTool(
+		"Split",
+		"Split Revision",
+		"Checked files/hunks stay in the first commit; unchecked move to the second",
+		repo.WriteOp{
+			Label:    "Split",
+			Args:     jj.SplitArgs(row.CommitID, msg, false),
+			Undoable: true,
+		},
+		func(_ repo.WriteResult) {
+			m.pendingWCSelect = row.WC
+			m.staleCommitID = row.CommitID
+			if row.WC {
+				m.selectedChangeID = ""
+			}
+		},
+	)
+}
+
+// SquashInteractive runs `jj squash -r <id> -u --tool jj-cliente` via Hunk Picker.
+func (m *Model) SquashInteractive(row jj.LogRow) {
+	if m.svc == nil || row.CommitID == "" || row.IsRoot() || row.Immutable || len(row.Parents) == 0 {
+		return
+	}
+	m.RunInteractiveTool(
+		"Squash",
+		"Squash Interactively",
+		"Checked files/hunks move into parent",
+		repo.WriteOp{
+			Label:    "Squash interactively",
+			Args:     jj.SquashInteractiveArgs([]string{row.CommitID}, "", "", true, false),
+			Undoable: true,
+		},
+		func(_ repo.WriteResult) {
+			m.pendingWCSelect = row.WC
+			m.staleCommitID = row.CommitID
+			if row.WC {
+				m.selectedChangeID = ""
+			}
+		},
+	)
+}
+
+// RestoreInteractive runs `jj restore -c <id> --tool jj-cliente` via Hunk Picker.
+func (m *Model) RestoreInteractive(row jj.LogRow) {
+	if m.svc == nil || row.CommitID == "" || row.IsRoot() || row.Immutable || len(row.Parents) == 0 {
+		return
+	}
+	m.RunInteractiveTool(
+		"Restore",
+		"Restore Interactively",
+		"Checked files/hunks are restored to parent; uncheck to keep current changes",
+		repo.WriteOp{
+			Label:    "Restore interactively",
+			Args:     jj.RestoreInteractiveArgs("", "", row.CommitID),
+			Undoable: true,
+		},
+		func(_ repo.WriteResult) {
+			m.pendingWCSelect = row.WC
+			m.staleCommitID = row.CommitID
+		},
+	)
+}
+
+// DiffEditRevision runs `jj diffedit -r <id> --tool jj-cliente` via Hunk Picker.
+func (m *Model) DiffEditRevision(row jj.LogRow) {
+	if m.svc == nil || row.CommitID == "" || row.IsRoot() || row.Immutable {
+		return
+	}
+	m.RunInteractiveTool(
+		"Diff edit",
+		"Diff Edit Revision",
+		"Edit or revert hunks in this revision",
+		repo.WriteOp{
+			Label:    "Diff edit",
+			Args:     jj.DiffEditArgs(row.CommitID),
+			Undoable: true,
+		},
+		func(_ repo.WriteResult) {
+			m.pendingWCSelect = row.WC
+			m.staleCommitID = row.CommitID
+		},
+	)
+}
+
+func (m *Model) selectedLogRow() (jj.LogRow, bool) {
+	cid := m.SelectedCommitID.Peek()
+	if cid == "" {
+		return jj.LogRow{}, false
+	}
+	for _, r := range m.RawRows.Peek() {
+		if r.CommitID == cid {
+			return r, true
+		}
+	}
+	return jj.LogRow{}, false
 }
 
 // UpdateStaleWorkingCopy runs `jj workspace update-stale` (allowed while stale)
@@ -1540,6 +1755,12 @@ func (m *Model) Redo() {
 
 // Close releases background repository services, toast timers, and watchers.
 func (m *Model) Close() {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	if m.HunkPicker != nil {
+		m.HunkPicker.Close()
+	}
 	if m.Toasts != nil {
 		m.Toasts.Close()
 	}
@@ -1714,6 +1935,10 @@ func (m *Model) paletteItems() []command.Item {
 		{ID: "copy-commit", Title: "Copy Selected Commit ID", Keywords: "clipboard commit sha id", Disabled: !hasSel},
 		{ID: "compare-wc", Title: "Compare Selected Revision with @", Keywords: "diff interdiff compare", Disabled: !hasSel || isWC},
 		{ID: "rebase", Title: "Rebase Selected Revision(s)…", Keywords: "rebase move onto after before", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable},
+		{ID: "split", Title: "Divide / Partition Commit…", Keywords: "interactive hunk commit split", Shortcut: ui.KeyShortcut{Mods: ui.Shift, Key: ui.KeyS}, Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable},
+		{ID: "squash-interactive", Title: "Squash Revision Interactively…", Keywords: "squash interactive tool", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable || len(b.Details.Parents) == 0},
+		{ID: "restore-interactive", Title: "Restore Revision Interactively…", Keywords: "restore revert interactive tool", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable || len(b.Details.Parents) == 0},
+		{ID: "diffedit", Title: "Diff Edit Revision…", Keywords: "diffedit touch up hunk", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable},
 		{ID: "update-stale", Title: "Update Stale Working Copy", Keywords: "workspace stale recover", Disabled: m.StaleWarning.Get() == ""},
 		{ID: "open-repo", Title: "Open Repository…", Keywords: "workspace switch window", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyO}, Disabled: m.OnOpenRepoDialog == nil},
 	}
@@ -1796,6 +2021,26 @@ func (m *Model) runCommand(id string) {
 		}
 		if len(ids) > 0 {
 			m.OpenRebase(ids)
+		}
+	case "split":
+		if row, ok := m.selectedLogRow(); ok {
+			msg := strings.TrimSpace(row.Subject)
+			if msg == "" {
+				msg = "split"
+			}
+			m.SplitRevision(row, msg)
+		}
+	case "squash-interactive":
+		if row, ok := m.selectedLogRow(); ok {
+			m.SquashInteractive(row)
+		}
+	case "restore-interactive":
+		if row, ok := m.selectedLogRow(); ok {
+			m.RestoreInteractive(row)
+		}
+	case "diffedit":
+		if row, ok := m.selectedLogRow(); ok {
+			m.DiffEditRevision(row)
 		}
 	case "update-stale":
 		m.UpdateStaleWorkingCopy()

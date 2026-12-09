@@ -207,6 +207,36 @@ func TestCommandBuilders(t *testing.T) {
 				got:  jj.BookmarkUntrackArgs("main@origin"),
 				want: []string{"bookmark", "untrack", "--", "main@origin"},
 			},
+			{
+				name: "SplitArgs",
+				got:  jj.SplitArgs("c1", "part one", true),
+				want: []string{"split", "-r", "c1", "--tool", "jj-cliente", "-m", "part one", "-p"},
+			},
+			{
+				name: "SplitArgs_no_msg",
+				got:  jj.SplitArgs("c1", "", false),
+				want: []string{"split", "-r", "c1", "--tool", "jj-cliente"},
+			},
+			{
+				name: "SquashInteractiveArgs",
+				got:  jj.SquashInteractiveArgs([]string{"c1"}, "", "", true, false),
+				want: []string{"squash", "-r", "c1", "-u", "--tool", "jj-cliente"},
+			},
+			{
+				name: "RestoreInteractiveArgs_changesIn",
+				got:  jj.RestoreInteractiveArgs("", "", "c1"),
+				want: []string{"restore", "-c", "c1", "--tool", "jj-cliente"},
+			},
+			{
+				name: "RestoreInteractiveArgs_fromInto",
+				got:  jj.RestoreInteractiveArgs("src", "dst", ""),
+				want: []string{"restore", "-f", "src", "-t", "dst", "--tool", "jj-cliente"},
+			},
+			{
+				name: "DiffEditArgs",
+				got:  jj.DiffEditArgs("c1"),
+				want: []string{"diffedit", "-r", "c1", "--tool", "jj-cliente"},
+			},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
