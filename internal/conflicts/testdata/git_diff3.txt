@@ -1,0 +1,9 @@
+base1
+<<<<<<< stntzvxv be46d002 "A"
+sideA
+||||||| plyzrqul 96a1a1c7 "base"
+base2
+=======
+sideB
+>>>>>>> uurymopl 28c9d5a3 "B"
+base3

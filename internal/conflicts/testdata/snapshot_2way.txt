@@ -1,0 +1,10 @@
+base1
+<<<<<<< conflict 1 of 1
++++++++ stntzvxv be46d002 "A"
+sideA
+------- plyzrqul 96a1a1c7 "base"
+base2
++++++++ uurymopl 28c9d5a3 "B"
+sideB
+>>>>>>> conflict 1 of 1 ends
+base3

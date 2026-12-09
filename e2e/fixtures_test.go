@@ -118,6 +118,10 @@ func setupIsolatedJJEnv(t *testing.T, tmpRoot string) (homeDir, xdgDir, jjConfig
 	t.Setenv("APPDATA", xdgDir)
 	t.Setenv("LOCALAPPDATA", localAppData)
 	t.Setenv("JJ_CONFIG", jjConfigFile)
+	t.Setenv("GIT_AUTHOR_NAME", "Test User")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "Test User")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
 	return homeDir, xdgDir, jjConfigFile
 }
 

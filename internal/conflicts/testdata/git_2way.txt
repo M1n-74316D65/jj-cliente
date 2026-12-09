@@ -1,0 +1,7 @@
+base1
+<<<<<<< HEAD
+sideA
+=======
+sideB
+>>>>>>> branch-B
+base3

@@ -1,0 +1,8 @@
+<<<<<<<<<<< conflict 1 of 1
+%%%%%%%%%%% diff from: zyxnypmm 51b8dc02 "gbase"
+\\\\\\\\\\\        to: nmolxrty 4f38cacb "gA"
+-<<<<<<< literal
++<<<<<<< literal A
++++++++++++ ykpoomko 96449517 "gB"
+<<<<<<< literal B
+>>>>>>>>>>> conflict 1 of 1 ends

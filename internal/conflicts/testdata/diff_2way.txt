@@ -1,0 +1,10 @@
+base1
+<<<<<<< conflict 1 of 1
+%%%%%%% diff from: plyzrqul 96a1a1c7 "base"
+\\\\\\\        to: stntzvxv be46d002 "A"
+-base2
++sideA
++++++++ uurymopl 28c9d5a3 "B"
+sideB
+>>>>>>> conflict 1 of 1 ends
+base3
