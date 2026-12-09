@@ -29,16 +29,26 @@ func ResolveUserPATH(baseEnv []string) string {
 // FindJJBinary locates an executable jj binary under the given PATH string
 // without reading or mutating the process-global PATH environment variable.
 func FindJJBinary(userPATH string) (string, error) {
+	return findBinary(userPATH, "jj")
+}
+
+// FindGitBinary locates an executable git binary under the given PATH string
+// without reading or mutating the process-global PATH environment variable.
+func FindGitBinary(userPATH string) (string, error) {
+	return findBinary(userPATH, "git")
+}
+
+func findBinary(userPATH, name string) (string, error) {
 	for _, dir := range filepath.SplitList(userPATH) {
 		if strings.TrimSpace(dir) == "" {
 			continue
 		}
-		candidate := joinBinaryCandidate(dir, "jj")
+		candidate := joinBinaryCandidate(dir, name)
 		if found, err := exec.LookPath(candidate); err == nil {
 			return found, nil
 		}
 	}
-	return "", fmt.Errorf("jj binary not found in PATH: %w", exec.ErrNotFound)
+	return "", fmt.Errorf("%s binary not found in PATH: %w", name, exec.ErrNotFound)
 }
 
 func joinBinaryCandidate(dir, name string) string {
