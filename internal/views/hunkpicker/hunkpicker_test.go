@@ -358,3 +358,76 @@ func TestHunkPicker_ThreeDirReadOnlyRightWritesToOutput(t *testing.T) {
 		t.Fatalf("rightDir/keep.txt unexpectedly modified: %q err=%v", origRightKeep, err)
 	}
 }
+
+func TestHunkPicker_RevertSelectedLinesPreservesCRLFAndUpdatesTriState(t *testing.T) {
+	leftDir := t.TempDir()
+	rightDir := t.TempDir()
+
+	leftCRLF := "top\r\no1\r\no2\r\no3\r\nbottom\r\n"
+	rightCRLF := "top\r\nn1\r\nn2\r\nn3\r\nbottom\r\n"
+	if err := os.WriteFile(filepath.Join(leftDir, "sub.txt"), []byte(leftCRLF), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rightDir, "sub.txt"), []byte(rightCRLF), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st := hunkpicker.NewState()
+	applied := false
+	st.OnApply = func() error {
+		applied = true
+		return nil
+	}
+	if err := st.Load("Diff Edit", "sub-hunk line range", leftDir, rightDir); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(1000), s.Height(700)).Children(func() {
+			hunkpicker.View(st)
+		})
+	}, 1020, 740)
+	defer tt.Close()
+	tt.Frame()
+
+	files := st.Files.Peek()
+	if len(files) != 1 || files[0].Diff == nil {
+		t.Fatalf("unexpected files loaded: %+v", files)
+	}
+	entry := files[0]
+	entry.Diff.SetSelectedLines(editor.DiffLineRange{
+		Side:  editor.DiffNew,
+		Start: 2,
+		End:   2,
+	}, true)
+	tt.Frame()
+
+	if err := tt.Click("Revert selected lines"); err != nil {
+		t.Fatalf("click Revert selected lines: %v", err)
+	}
+	tt.Frame()
+
+	if entry.Check.Peek() != ui.CheckMixed {
+		t.Fatalf("expected CheckMixed after sub-hunk revert, got %v", entry.Check.Peek())
+	}
+
+	if err := tt.Click("Apply"); err != nil {
+		t.Fatalf("click Apply: %v", err)
+	}
+	if !applied || st.Open.Peek() {
+		t.Fatalf("expected Apply to succeed and close modal (applied=%v open=%v)", applied, st.Open.Peek())
+	}
+
+	got, err := os.ReadFile(filepath.Join(rightDir, "sub.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "top\r\nn1\r\no2\r\nn3\r\nbottom\r\n"
+	if string(got) != want {
+		t.Fatalf("sub.txt CRLF mismatch after sub-hunk line revert:\ngot:  %q\nwant: %q", string(got), want)
+	}
+
+	if u := tt.Untracked(); len(u) != 0 {
+		t.Fatalf("untracked UI elements in hunk picker: %v", u)
+	}
+}

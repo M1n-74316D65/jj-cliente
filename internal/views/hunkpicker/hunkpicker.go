@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/M1n-74316D65/jj-cliente/internal/conflicts"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 )
@@ -400,6 +401,46 @@ func RevertHunk(e *FileEntry, hunkIdx int) {
 	SyncCheckState(e)
 }
 
+func readBufferRaw(buf *editor.Buffer) string {
+	if buf == nil {
+		return ""
+	}
+	var out bytes.Buffer
+	_, _ = buf.WriteTo(&out)
+	return out.String()
+}
+
+// RevertSelectedLines reverts only the lines currently selected in e.Diff back
+// to old text while preserving exact CRLF/LF line endings via Buffer.WriteTo.
+func RevertSelectedLines(e *FileEntry) bool {
+	if e == nil || e.Kind != FileKindText || e.Diff == nil {
+		return false
+	}
+	sel, ok := e.Diff.SelectedLines()
+	if !ok {
+		return false
+	}
+	side := conflicts.LineSideNew
+	if sel.Side == editor.DiffOld {
+		side = conflicts.LineSideOld
+	}
+	oldRaw := readBufferRaw(e.Diff.Old)
+	newRaw := readBufferRaw(e.Diff.New)
+	next := conflicts.RevertLineRange(oldRaw, newRaw, conflicts.LineRange{
+		Side:  side,
+		Start: sel.Start,
+		End:   sel.End,
+	})
+	if next == newRaw {
+		return false
+	}
+	e.Diff.New.Reset(next)
+	e.Dirty = true
+	e.Diff.SetSelectedLines(editor.DiffLineRange{}, false)
+	SyncCheckState(e)
+	return true
+}
+
 // RevertAllHunks reverts every change on e and marks its checkbox CheckOff.
 func RevertAllHunks(e *FileEntry) {
 	if e == nil || e.Check == nil {
@@ -708,6 +749,9 @@ func View(st *State) {
 
 					ui.Row().Style(s.Width(s.Fill), s.Padding(6, 10), s.Gap(8), s.Align(s.Center)).Children(func() {
 						ui.Text(sel.Path).Style(theme.MonoSmall, s.Grow(1))
+						ui.Button("Revert selected lines").Style(s.Padding(3, 8), s.FontSize(11)).OnClick(func() {
+							RevertSelectedLines(sel)
+						})
 						ui.Button("Revert file").Style(s.Padding(3, 8), s.FontSize(11)).OnClick(func() {
 							RevertAllHunks(sel)
 						})
