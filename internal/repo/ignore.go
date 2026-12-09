@@ -45,6 +45,9 @@ func LoadIgnoreMatcher(wsRoot string) *IgnoreMatcher {
 	if strings.TrimSpace(wsRoot) == "" {
 		return m
 	}
+	if resolved, err := filepath.EvalSymlinks(wsRoot); err == nil && resolved != "" {
+		wsRoot = resolved
+	}
 
 	var walk func(absDir, relDir string, depth int)
 	walk = func(absDir, relDir string, depth int) {
@@ -136,8 +139,11 @@ func (m *IgnoreMatcher) ShouldIgnore(relPath string, isDir bool) bool {
 	if relPath == "" || relPath == "." {
 		return false
 	}
-	norm := path.Clean(strings.TrimPrefix(filepath.ToSlash(relPath), "./"))
-	if norm == "." || norm == "" {
+	slashed := strings.ReplaceAll(relPath, "\\", "/")
+	norm := path.Clean(slashed)
+	norm = strings.TrimLeft(norm, "/")
+	norm = strings.TrimPrefix(norm, "./")
+	if norm == "." || norm == "" || norm == ".." || strings.HasPrefix(norm, "../") {
 		return false
 	}
 
@@ -150,6 +156,18 @@ func (m *IgnoreMatcher) ShouldIgnore(relPath string, isDir bool) bool {
 		return false
 	}
 
+	// If any ancestor directory is ignored, descendants are also ignored.
+	parts := strings.Split(norm, "/")
+	for i := 1; i < len(parts); i++ {
+		anc := strings.Join(parts[:i], "/")
+		if m.matchRules(anc, true) {
+			return true
+		}
+	}
+	return m.matchRules(norm, isDir)
+}
+
+func (m *IgnoreMatcher) matchRules(norm string, isDir bool) bool {
 	ignored := false
 	for _, r := range m.rules {
 		if matchIgnoreRule(r, norm, isDir) {

@@ -31,37 +31,40 @@ const workspaceWatchMaxEntries = 32768
 
 // WatchCallbacks receives notifications from the three per-repo watchers.
 type WatchCallbacks struct {
-	OnOpHeads    func()
-	OnColocated  func()
-	OnWorkspace  func()
-	OnWarning    func(msg string)
+	OnOpHeads   func()
+	OnColocated func()
+	OnWorkspace func()
+	OnWarning   func(msg string)
 }
 
 // Watcher monitors .jj/repo/op_heads/heads, colocated .git/{HEAD,refs,packed-refs},
 // and the workspace working tree (pruned by IgnoreMatcher, degrading safely on ErrWatchLimit).
 type Watcher struct {
-	layout    jj.WorkspaceLayout
-	watchFn   WatchFunc
-	callbacks WatchCallbacks
+	layout        jj.WorkspaceLayout
+	watchFn       WatchFunc
+	customWatchFn bool
+	callbacks     WatchCallbacks
 
-	mu        sync.Mutex
-	started   bool
-	closed    bool
-	degraded  bool
-	cancel    context.CancelFunc
-	watchers  []*mygo.FileWatcher
-	wg        sync.WaitGroup
+	mu       sync.Mutex
+	started  bool
+	closed   bool
+	degraded bool
+	cancel   context.CancelFunc
+	watchers []*mygo.FileWatcher
+	wg       sync.WaitGroup
 }
 
 // NewWatcher configures a Watcher for layout (call Start to begin watching).
 func NewWatcher(layout jj.WorkspaceLayout, watchFn WatchFunc, cb WatchCallbacks) *Watcher {
+	custom := watchFn != nil
 	if watchFn == nil {
 		watchFn = mygo.WatchFiles
 	}
 	return &Watcher{
-		layout:    layout,
-		watchFn:   watchFn,
-		callbacks: cb,
+		layout:        layout,
+		watchFn:       watchFn,
+		customWatchFn: custom,
+		callbacks:     cb,
 	}
 }
 
@@ -98,8 +101,18 @@ func (w *Watcher) Start(ctx context.Context) error {
 	w.started = true
 	w.mu.Unlock()
 
+	resolveRoot := func(p string) string {
+		if w.customWatchFn || strings.TrimSpace(p) == "" {
+			return p
+		}
+		if resolved, err := filepath.EvalSymlinks(p); err == nil && resolved != "" {
+			return resolved
+		}
+		return p
+	}
+
 	// 1. Watch resolved op_heads/heads (handles secondary workspaces via .jj/repo pointer).
-	opHeadsDir := filepath.Join(w.layout.RepoDir, "op_heads", "heads")
+	opHeadsDir := filepath.Join(resolveRoot(w.layout.RepoDir), "op_heads", "heads")
 	if info, err := os.Stat(opHeadsDir); err == nil && info.IsDir() {
 		fw, watchErr := w.watchFn(wCtx, opHeadsDir, mygo.FileWatchOptions{
 			Debounce: 60 * time.Millisecond,
@@ -110,13 +123,14 @@ func (w *Watcher) Start(ctx context.Context) error {
 		} else if fw != nil {
 			w.trackWatcher(fw)
 			w.wg.Add(1)
-			go w.pumpEvents(wCtx, fw, ChangeOpHeads, w.callbacks.OnOpHeads)
+			go w.pumpEvents(wCtx, fw, ChangeOpHeads, nil, w.callbacks.OnOpHeads)
 		}
 	}
 
 	// 2. Watch colocated .git/{HEAD,packed-refs,refs} without touching .git/objects.
 	if w.layout.Colocated && strings.TrimSpace(w.layout.GitDir) != "" {
-		gitMetaFW, metaErr := w.watchFn(wCtx, w.layout.GitDir, mygo.FileWatchOptions{
+		gitDir := resolveRoot(w.layout.GitDir)
+		gitMetaFW, metaErr := w.watchFn(wCtx, gitDir, mygo.FileWatchOptions{
 			Debounce: 250 * time.Millisecond,
 			MaxDelay: 600 * time.Millisecond,
 			Ignore: func(relPath string, isDir bool) bool {
@@ -131,10 +145,10 @@ func (w *Watcher) Start(ctx context.Context) error {
 		} else if gitMetaFW != nil {
 			w.trackWatcher(gitMetaFW)
 			w.wg.Add(1)
-			go w.pumpEvents(wCtx, gitMetaFW, ChangeColocatedGit, w.callbacks.OnColocated)
+			go w.pumpEvents(wCtx, gitMetaFW, ChangeColocatedGit, nil, w.callbacks.OnColocated)
 		}
 
-		refsDir := filepath.Join(w.layout.GitDir, "refs")
+		refsDir := filepath.Join(gitDir, "refs")
 		if info, err := os.Stat(refsDir); err == nil && info.IsDir() {
 			refsFW, refsErr := w.watchFn(wCtx, refsDir, mygo.FileWatchOptions{
 				Recursive: true,
@@ -147,15 +161,16 @@ func (w *Watcher) Start(ctx context.Context) error {
 			} else if refsFW != nil {
 				w.trackWatcher(refsFW)
 				w.wg.Add(1)
-				go w.pumpEvents(wCtx, refsFW, ChangeColocatedGit, w.callbacks.OnColocated)
+				go w.pumpEvents(wCtx, refsFW, ChangeColocatedGit, nil, w.callbacks.OnColocated)
 			}
 		}
 	}
 
 	// 3. Watch pruned workspace tree (HintsOnly, never Poll+HintsOnly together).
 	if strings.TrimSpace(w.layout.WorkspaceRoot) != "" {
-		matcher := LoadIgnoreMatcher(w.layout.WorkspaceRoot)
-		wsFW, wsErr := w.watchFn(wCtx, w.layout.WorkspaceRoot, mygo.FileWatchOptions{
+		wsRoot := resolveRoot(w.layout.WorkspaceRoot)
+		matcher := LoadIgnoreMatcher(wsRoot)
+		wsFW, wsErr := w.watchFn(wCtx, wsRoot, mygo.FileWatchOptions{
 			Recursive:  true,
 			HintsOnly:  true,
 			Poll:       false,
@@ -169,7 +184,7 @@ func (w *Watcher) Start(ctx context.Context) error {
 		} else if wsFW != nil {
 			w.trackWatcher(wsFW)
 			w.wg.Add(1)
-			go w.pumpEvents(wCtx, wsFW, ChangeWorkspace, w.callbacks.OnWorkspace)
+			go w.pumpEvents(wCtx, wsFW, ChangeWorkspace, matcher, w.callbacks.OnWorkspace)
 		}
 	}
 
@@ -187,7 +202,22 @@ func (w *Watcher) trackWatcher(fw *mygo.FileWatcher) {
 	w.mu.Unlock()
 }
 
-func (w *Watcher) pumpEvents(ctx context.Context, fw *mygo.FileWatcher, kind ChangeKind, onEvent func()) {
+// ShouldNotifyWorkspaceEvent reports whether ev should notify the workspace
+// watcher after applying matcher ignore rules.
+func ShouldNotifyWorkspaceEvent(matcher *IgnoreMatcher, ev mygo.FileEvent) bool {
+	if matcher == nil {
+		return true
+	}
+	if !matcher.ShouldIgnore(ev.Path, ev.IsDir) {
+		return true
+	}
+	if ev.OldPath != "" && !matcher.ShouldIgnore(ev.OldPath, ev.IsDir) {
+		return true
+	}
+	return false
+}
+
+func (w *Watcher) pumpEvents(ctx context.Context, fw *mygo.FileWatcher, kind ChangeKind, matcher *IgnoreMatcher, onEvent func()) {
 	defer w.wg.Done()
 	for {
 		events, err := fw.Next(ctx)
@@ -200,9 +230,22 @@ func (w *Watcher) pumpEvents(ctx context.Context, fw *mygo.FileWatcher, kind Cha
 			}
 			return
 		}
-		if len(events) > 0 && onEvent != nil {
-			onEvent()
+		if len(events) == 0 || onEvent == nil {
+			continue
 		}
+		if kind == ChangeWorkspace && matcher != nil {
+			relevant := false
+			for _, ev := range events {
+				if ShouldNotifyWorkspaceEvent(matcher, ev) {
+					relevant = true
+					break
+				}
+			}
+			if !relevant {
+				continue
+			}
+		}
+		onEvent()
 	}
 }
 

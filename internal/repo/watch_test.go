@@ -148,6 +148,30 @@ func TestWatcher_RealPrunedTreeIgnoresGitAndNodeModules(t *testing.T) {
 		t.Fatalf("StartWatching: %v", err)
 	}
 
+	// Drain any asynchronous startup events (e.g. macOS FSEvents from fixture setup)
+	// until the watcher has settled before verifying ignored writes.
+	settleDeadline := time.NewTimer(1500 * time.Millisecond)
+	defer settleDeadline.Stop()
+	quietTimer := time.NewTimer(400 * time.Millisecond)
+	defer quietTimer.Stop()
+settleLoop:
+	for {
+		select {
+		case <-changedCh:
+			if !quietTimer.Stop() {
+				select {
+				case <-quietTimer.C:
+				default:
+				}
+			}
+			quietTimer.Reset(400 * time.Millisecond)
+		case <-quietTimer.C:
+			break settleLoop
+		case <-settleDeadline.C:
+			break settleLoop
+		}
+	}
+
 	// Ignored writes under node_modules must not trigger workspace events.
 	if err := os.WriteFile(filepath.Join(nmDir, "noise.js"), []byte("1"), 0o600); err != nil {
 		t.Fatal(err)
@@ -174,5 +198,54 @@ func TestWatcher_RealPrunedTreeIgnoresGitAndNodeModules(t *testing.T) {
 		case <-deadline:
 			t.Fatal("timed out waiting for unignored workspace change event")
 		}
+	}
+}
+
+func TestIgnoreMatcher_DirOnlyAncestorSlashAndSymlinkRoot(t *testing.T) {
+	tmp := t.TempDir()
+	realRoot := filepath.Join(tmp, "real-ws")
+	if err := os.MkdirAll(realRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realRoot, ".gitignore"), []byte("dist-out/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rootLink := filepath.Join(tmp, "link-ws")
+	if err := os.Symlink(realRoot, rootLink); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	m := repo.LoadIgnoreMatcher(rootLink)
+	cases := []struct {
+		path  string
+		isDir bool
+		want  bool
+	}{
+		{"dist-out", true, true},
+		{"dist-out/bundle.js", false, true},
+		{`node_modules\pkg\index.js`, false, true},
+		{"/node_modules", true, true},
+		{"./.git/HEAD", false, true},
+		{"src/main.go", false, false},
+		{".", true, false},
+	}
+	for _, tc := range cases {
+		if got := m.ShouldIgnore(tc.path, tc.isDir); got != tc.want {
+			t.Fatalf("ShouldIgnore(%q, %v) = %v, want %v", tc.path, tc.isDir, got, tc.want)
+		}
+	}
+
+	if repo.ShouldNotifyWorkspaceEvent(m, mygo.FileEvent{Op: mygo.FileHint, Path: "node_modules", IsDir: true}) {
+		t.Fatal("expected node_modules dir hint to be suppressed")
+	}
+	if repo.ShouldNotifyWorkspaceEvent(m, mygo.FileEvent{Op: mygo.FileWrite, Path: "dist-out/bundle.js", IsDir: false}) {
+		t.Fatal("expected dist-out/bundle.js write to be suppressed")
+	}
+	if !repo.ShouldNotifyWorkspaceEvent(m, mygo.FileEvent{Op: mygo.FileHint, Path: "src", IsDir: true}) {
+		t.Fatal("expected src hint to pass filter")
+	}
+	if !repo.ShouldNotifyWorkspaceEvent(m, mygo.FileEvent{Op: mygo.FileRename, Path: "node_modules/a", OldPath: "src/a"}) {
+		t.Fatal("expected rename out of non-ignored src/a to pass filter")
 	}
 }
