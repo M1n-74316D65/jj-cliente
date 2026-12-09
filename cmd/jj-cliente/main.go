@@ -160,6 +160,7 @@ func sanitizeProcessEnvForGUI(userPATH string) {
 		bridge.EnvRequestID,
 		"GIT_ASKPASS",
 		"SSH_ASKPASS",
+		"SSH_ASKPASS_REQUIRE",
 	} {
 		_ = os.Unsetenv(key)
 	}
@@ -168,7 +169,16 @@ func sanitizeProcessEnvForGUI(userPATH string) {
 	}
 }
 
-func runMyGoWindow(cfg guiLaunchConfig, stderr io.Writer) int {
+func runMyGoWindow(cfg guiLaunchConfig, stderr io.Writer) (exitCode int) {
+	defer func() {
+		if r := recover(); r != nil {
+			msg := fmt.Sprintf("jj-cliente panic: %v\n", r)
+			redacted := app.RedactCrashOutput(msg)
+			_ = app.WriteCrashLog(app.DefaultCrashLogPath(), msg)
+			_, _ = fmt.Fprint(stderr, redacted)
+			exitCode = 1
+		}
+	}()
 	sanitizeProcessEnvForGUI(cfg.UserPATH)
 	mygo.App.SetName("jj-cliente")
 	mygo.App.SetVersion("0.1.0")
@@ -207,7 +217,9 @@ func runMyGoWindow(cfg guiLaunchConfig, stderr io.Writer) int {
 	})
 
 	if err := mygo.App.Run(); err != nil {
-		_, _ = fmt.Fprintf(stderr, "jj-cliente: %v\n", err)
+		redacted := app.RedactCrashOutput(err.Error())
+		_ = app.WriteCrashLog(app.DefaultCrashLogPath(), err.Error()+"\n")
+		_, _ = fmt.Fprintf(stderr, "jj-cliente: %s\n", redacted)
 		return 1
 	}
 	return 0

@@ -819,3 +819,54 @@ func TestBridge_MultiplexedRoutesAndPerRequestCancel(t *testing.T) {
 		t.Fatalf("reqC failed after reqA cancellation: exit=%d stderr=%q", cC, errC)
 	}
 }
+
+func TestAskpassEnvAndRoundTripPID(t *testing.T) {
+	askEnv := bridge.AskpassEnv("/tmp/bin/jj-cliente-askpass", []string{"PATH=/usr/bin"})
+	joined := strings.Join(askEnv, "\n")
+	for _, want := range []string{
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ASKPASS=/tmp/bin/jj-cliente-askpass",
+		"SSH_ASKPASS=/tmp/bin/jj-cliente-askpass",
+		"SSH_ASKPASS_REQUIRE=force",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("AskpassEnv missing %q in %v", want, askEnv)
+		}
+	}
+	if runtime.GOOS != "windows" && !strings.Contains(joined, "DISPLAY=:0") {
+		t.Fatalf("expected DISPLAY=:0 fallback on Unix, got %v", askEnv)
+	}
+	stripped := bridge.StripEnv([]string{
+		"PATH=/usr/bin",
+		"GIT_ASKPASS=/a",
+		"SSH_ASKPASS=/b",
+		"SSH_ASKPASS_REQUIRE=force",
+	})
+	if !reflect.DeepEqual(stripped, []string{"PATH=/usr/bin"}) {
+		t.Fatalf("StripEnv did not clear askpass env vars: %v", stripped)
+	}
+
+	srv, err := bridge.Listen(t.Context(), "", nil)
+	if err != nil {
+		t.Fatalf("bridge.Listen: %v", err)
+	}
+	defer srv.Close()
+
+	var gotReq bridge.Request
+	unreg := srv.Register("reqAsk", func(_ context.Context, req bridge.Request) bridge.Response {
+		gotReq = req
+		return bridge.Response{OK: true, Value: "yes"}
+	})
+	defer unreg()
+
+	code, stdout, stderr := runToolSubprocess(t, srv.Path, srv.Token, "reqAsk", "askpass", []string{"Continue connecting (yes/no)?"})
+	if code != 0 {
+		t.Fatalf("askpass subprocess failed: exit=%d stderr=%q", code, stderr)
+	}
+	if stdout != "yes\n" {
+		t.Fatalf("askpass stdout = %q, want %q", stdout, "yes\n")
+	}
+	if gotReq.PID <= 0 || gotReq.Kind != "askpass" {
+		t.Fatalf("unexpected bridge request: %+v", gotReq)
+	}
+}

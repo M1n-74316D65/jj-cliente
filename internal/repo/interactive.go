@@ -7,6 +7,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
@@ -45,6 +48,29 @@ func (s *Service) toolBinary() string {
 		return exe
 	}
 	return "jj-cliente"
+}
+
+func (s *Service) askpassBinary() string {
+	if s == nil {
+		return ""
+	}
+	if bin := strings.TrimSpace(s.opts.AskpassBinary); bin != "" {
+		return bin
+	}
+	name := "jj-cliente-askpass"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if tool := s.toolBinary(); tool != "" {
+		candidate := filepath.Join(filepath.Dir(tool), name)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	if found, err := exec.LookPath("jj-cliente-askpass"); err == nil {
+		return found
+	}
+	return ""
 }
 
 func (s *Service) ensureBridge() (*bridge.Server, error) {
@@ -138,18 +164,26 @@ func (s *Service) SubmitInteractive(
 		return handler(reqCtx, req)
 	})
 
-	cfgArgs := bridge.ToolConfig(s.toolBinary())
+	var cfgArgs []string
+	if !op.SkipToolConfig {
+		cfgArgs = bridge.ToolConfig(s.toolBinary())
+	}
 	intOp := op
 	intOp.Args = make([]string, 0, len(cfgArgs)+len(op.Args))
 	intOp.Args = append(intOp.Args, cfgArgs...)
 	intOp.Args = append(intOp.Args, op.Args...)
 
-	intOp.Env = make([]string, 0, 3+len(op.Env))
+	var askEnv []string
+	if op.EnableAskpass {
+		askEnv = bridge.AskpassEnv(s.askpassBinary(), os.Environ())
+	}
+	intOp.Env = make([]string, 0, 3+len(askEnv)+len(op.Env))
 	intOp.Env = append(intOp.Env,
 		bridge.EnvSock+"="+srv.Path,
 		bridge.EnvToken+"="+srv.Token,
 		bridge.EnvRequestID+"="+reqID,
 	)
+	intOp.Env = append(intOp.Env, askEnv...)
 	intOp.Env = append(intOp.Env, op.Env...)
 
 	doneCh := make(chan struct{})

@@ -14,14 +14,16 @@ const defaultSnapshotDebounce = 250 * time.Millisecond
 
 // WriteOp describes a single mutating jj invocation queued on a repository Service.
 type WriteOp struct {
-	Label      string
-	Args       []string
-	Stdin      []byte
-	HasStdin   bool
-	Env        []string
-	OnStderr   func(line string)
-	AllowStale bool
-	Undoable   bool
+	Label          string
+	Args           []string
+	Stdin          []byte
+	HasStdin       bool
+	Env            []string
+	OnStderr       func(line string)
+	EnableAskpass  bool
+	SkipToolConfig bool
+	AllowStale     bool
+	Undoable       bool
 }
 
 // WriteResult reports the completed outcome of a queued WriteOp.

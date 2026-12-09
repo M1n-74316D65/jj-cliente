@@ -30,6 +30,7 @@ type ServiceOptions struct {
 	Version          jj.Version
 	Runner           jj.Runner
 	ToolBinary       string
+	AskpassBinary    string
 	UserConfigRoot   string
 	WatchFunc        WatchFunc
 	SnapshotDebounce time.Duration
@@ -155,6 +156,22 @@ func (s *Service) Version() jj.Version {
 // CommandLog returns the per-repo command log ring buffer.
 func (s *Service) CommandLog() *CommandLog {
 	return s.cmdLog
+}
+
+// RegisterSecret registers a sensitive value so CommandLog and Redact scrub it.
+func (s *Service) RegisterSecret(secret string) {
+	if s == nil || s.cmdLog == nil {
+		return
+	}
+	s.cmdLog.RegisterSecret(secret)
+}
+
+// Redact scrubs registered secrets and URL-embedded credentials from text.
+func (s *Service) Redact(text string) string {
+	if s == nil || s.cmdLog == nil {
+		return redactURLCreds(text)
+	}
+	return s.cmdLog.Redact(text)
 }
 
 // Cache returns the per-repo LRU cache.

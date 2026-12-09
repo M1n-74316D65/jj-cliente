@@ -1,16 +1,31 @@
 package e2e_test
 
 import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"net/http"
+	"net/http/cgi"
+	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/M1n-74316D65/jj-cliente/internal/app"
+	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/askpass"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/remotes"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/workspace"
 )
@@ -204,5 +219,413 @@ func TestE2E_M4_FetchPushDryRunAndEmptyDesc(t *testing.T) {
 
 	if u := tt.Untracked(); len(u) != 0 {
 		t.Fatalf("unexpected untracked elements in E2E remotes flow: %v", u)
+	}
+}
+
+func buildAskpassBin(t *testing.T, outDir string) string {
+	t.Helper()
+	exeExt := ""
+	if runtime.GOOS == "windows" {
+		exeExt = ".exe"
+	}
+	return buildModuleBinary(t, "github.com/M1n-74316D65/jj-cliente/cmd/jj-cliente-askpass", filepath.Join(outDir, "jj-cliente-askpass"+exeExt))
+}
+
+func findGitHTTPBackend(t *testing.T, gitBin string) string {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), gitBin, "--exec-path").Output()
+	if err != nil {
+		t.Fatalf("git --exec-path: %v", err)
+	}
+	execDir := strings.TrimSpace(string(out))
+	name := "git-http-backend"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	backend := filepath.Join(execDir, name)
+	if _, err := os.Stat(backend); err != nil {
+		if os.Getenv("CI") == "true" {
+			t.Fatalf("git-http-backend not found at %q: %v", backend, err)
+		}
+		t.Skipf("git-http-backend unavailable at %q: %v", backend, err)
+	}
+	return backend
+}
+
+func isPIDAliveE2E(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		out, err := exec.Command("tasklist", "/NH", "/FO", "CSV", "/FI", "PID eq "+strconv.Itoa(pid)).Output()
+		if err != nil {
+			return false
+		}
+		return strings.Contains(string(out), `"`+strconv.Itoa(pid)+`"`)
+	}
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	if err := proc.Signal(syscall.Signal(0)); err != nil {
+		return false
+	}
+	if runtime.GOOS == "linux" {
+		if data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); err == nil {
+			s := string(data)
+			if rparen := strings.LastIndexByte(s, ')'); rparen >= 0 && rparen+2 < len(s) && s[rparen+2] == 'Z' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func TestE2E_M4_AskpassAuthCancelAndRedaction(t *testing.T) {
+	jjBin, gitBin := requireJJAndGit(t)
+	httpBackend := findGitHTTPBackend(t, gitBin)
+	clienteBin := buildClienteBin(t)
+	askpassBin := buildAskpassBin(t, filepath.Dir(clienteBin))
+
+	tmpRoot := shortTempDir(t)
+	_, _, _ = setupIsolatedJJEnv(t, tmpRoot)
+
+	// Isolate away any system/global OS credential helpers (macOS osxkeychain, Windows manager).
+	emptyGitCfg := filepath.Join(tmpRoot, "empty-gitconfig")
+	mustWriteFile(t, emptyGitCfg, "[credential]\n\thelper =\n")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", emptyGitCfg)
+
+	remoteParent := filepath.Join(tmpRoot, "http-remotes")
+	remoteDir := filepath.Join(remoteParent, "remote.git")
+	mustMkdirAll(t, remoteParent)
+	runGit(t, gitBin, remoteParent, "init", "--bare", remoteDir)
+	runGit(t, gitBin, remoteDir, "config", "http.receivepack", "true")
+
+	const (
+		wantUser = "alice"
+		wantPass = "s3cr3t-pass-42"
+	)
+	expectedAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(wantUser+":"+wantPass))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != expectedAuth {
+			w.Header().Set("WWW-Authenticate", `Basic realm="jj-test"`)
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		(&cgi.Handler{
+			Path:       httpBackend,
+			Dir:        remoteParent,
+			InheritEnv: []string{"PATH", "SYSTEMROOT", "COMSPEC", "TMP", "TEMP", "HOME"},
+			Env: []string{
+				"GIT_PROJECT_ROOT=" + remoteParent,
+				"GIT_HTTP_EXPORT_ALL=1",
+				"REMOTE_USER=" + wantUser,
+			},
+		}).ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	repoDir := filepath.Join(tmpRoot, "repo")
+	initColocatedJJ(t, jjBin, repoDir)
+	runGit(t, gitBin, repoDir, "config", "credential.helper", "")
+	runRawJJ(t, jjBin, repoDir, "git", "remote", "add", "origin", srv.URL+"/remote.git")
+	mustWriteFile(t, filepath.Join(repoDir, "auth.txt"), "v1 auth\n")
+	runRawJJ(t, jjBin, repoDir, "describe", "-m", "initial authed commit")
+	runRawJJ(t, jjBin, repoDir, "bookmark", "create", "main", "-r", "@")
+
+	layout, err := jj.ResolveWorkspace(repoDir)
+	if err != nil {
+		t.Fatalf("ResolveWorkspace: %v", err)
+	}
+	ver, err := jj.CheckBinaryVersion(t.Context(), jjBin)
+	if err != nil {
+		t.Fatalf("CheckBinaryVersion: %v", err)
+	}
+	runner := &jj.ExecRunner{
+		Bin:    jjBin,
+		Repo:   layout.WorkspaceRoot,
+		GitBin: gitBin,
+	}
+	svc := repo.NewService(repo.ServiceOptions{
+		Layout:        layout,
+		Version:       ver,
+		Runner:        runner,
+		ToolBinary:    clienteBin,
+		AskpassBinary: askpassBin,
+	})
+	prefs := app.NewAppPrefs(app.NewMemoryPrefsStore())
+	m := workspace.NewModel(svc, prefs, nil)
+	m.AskpassState.SetStore(askpass.NewFallbackStore(askpass.NewMemorySecretStore()))
+	t.Cleanup(func() {
+		m.Close()
+		svc.Close()
+	})
+
+	var (
+		promptCount atomic.Int32
+		mu          sync.Mutex
+		lastReq     bridge.Request
+	)
+	m.AskpassState.OnPromptOpened = func(req bridge.Request) {
+		promptCount.Add(1)
+		mu.Lock()
+		lastReq = req
+		mu.Unlock()
+	}
+
+	tt := ui.NewTester(m.View, 1280, 900)
+	t.Cleanup(tt.Close)
+	waitLogReady(t, tt, m)
+
+	// 1. HTTP Basic Auth push -> Username prompt -> Password prompt -> push succeeds & secret redacted -> 2nd push hits cache.
+	if err := tt.Click("Push"); err != nil {
+		t.Fatalf("Click Push: %v", err)
+	}
+	waitUIE2E(t, tt, "Remotes dialog ready for HTTP push", func() bool {
+		return m.RemotesState.Open.Peek() && m.RemotesState.SelectedBookmark.Peek() == "main"
+	})
+	if err := tt.Click("Confirm Push"); err != nil {
+		t.Fatalf("Click Confirm Push: %v", err)
+	}
+
+	waitUIE2E(t, tt, "Askpass Username modal opens", func() bool {
+		return m.AskpassState.Open.Peek() && m.AskpassState.Kind.Peek() == askpass.PromptUsername
+	})
+	if err := tt.Focus("Askpass text input"); err != nil {
+		t.Fatalf("Focus Askpass username input: %v", err)
+	}
+	tt.Type(wantUser)
+	if err := tt.Click("Submit"); err != nil {
+		t.Fatalf("Click Submit username: %v", err)
+	}
+
+	waitUIE2E(t, tt, "Askpass Password modal opens", func() bool {
+		return m.AskpassState.Open.Peek() && m.AskpassState.Kind.Peek() == askpass.PromptPassword
+	})
+	if err := tt.Focus("Askpass password input"); err != nil {
+		t.Fatalf("Focus Askpass password input: %v", err)
+	}
+	tt.Type(wantPass)
+	if err := tt.Click("Submit"); err != nil {
+		t.Fatalf("Click Submit password: %v", err)
+	}
+
+	waitUIE2E(t, tt, "HTTP authed push completes", func() bool {
+		return !m.RemotesState.Running.Peek() &&
+			m.RemotesState.Phase.Peek() == remotes.PhaseDone &&
+			m.RemotesState.ErrMsg.Peek() == ""
+	})
+	pushedSHA1 := strings.TrimSpace(runGit(t, gitBin, remoteDir, "rev-parse", "refs/heads/main"))
+	if pushedSHA1 == "" {
+		t.Fatal("expected refs/heads/main pushed over HTTP Basic Auth")
+	}
+
+	// Verify secret redaction in Command Log and Remotes log panel.
+	for _, e := range svc.CommandLog().Entries() {
+		if strings.Contains(e.Command, wantPass) || strings.Contains(e.Stderr, wantPass) {
+			t.Fatalf("CommandLog leaked secret in entry: %+v", e)
+		}
+		for _, a := range e.Args {
+			if strings.Contains(a, wantPass) {
+				t.Fatalf("CommandLog leaked secret in Args: %v", e.Args)
+			}
+		}
+	}
+	for _, ln := range m.RemotesState.LogLines.Peek() {
+		if strings.Contains(ln, wantPass) {
+			t.Fatalf("Remotes log panel leaked secret: %q", ln)
+		}
+	}
+
+	if err := tt.Click("Done"); err != nil {
+		t.Fatalf("Click Done: %v", err)
+	}
+	waitUIE2E(t, tt, "Remotes dialog closed after first HTTP push", func() bool {
+		return !m.RemotesState.Open.Peek()
+	})
+
+	// Second push on same host must reuse cached username+password with zero prompts.
+	runRawJJ(t, jjBin, repoDir, "new", "main", "-m", "cached authed commit")
+	mustWriteFile(t, filepath.Join(repoDir, "auth.txt"), "v2 cached\n")
+	runRawJJ(t, jjBin, repoDir, "bookmark", "set", "main", "-r", "@")
+	m.Refresh()
+	waitLogReady(t, tt, m)
+
+	beforeCachedPrompts := promptCount.Load()
+	if err := tt.Click("Push"); err != nil {
+		t.Fatalf("Click Push (2): %v", err)
+	}
+	waitUIE2E(t, tt, "Remotes dialog ready for cached push", func() bool {
+		return m.RemotesState.Open.Peek() && m.RemotesState.SelectedBookmark.Peek() == "main"
+	})
+	if err := tt.Click("Confirm Push"); err != nil {
+		t.Fatalf("Click Confirm Push (2): %v", err)
+	}
+	waitUIE2E(t, tt, "second cached push completes without prompts", func() bool {
+		return !m.RemotesState.Running.Peek() &&
+			m.RemotesState.Phase.Peek() == remotes.PhaseDone &&
+			m.RemotesState.ErrMsg.Peek() == ""
+	})
+	if promptCount.Load() != beforeCachedPrompts {
+		t.Fatalf("expected cached credentials to avoid prompting, prompts increased %d -> %d", beforeCachedPrompts, promptCount.Load())
+	}
+	pushedSHA2 := strings.TrimSpace(runGit(t, gitBin, remoteDir, "rev-parse", "refs/heads/main"))
+	if pushedSHA2 == "" || pushedSHA2 == pushedSHA1 {
+		t.Fatalf("expected remote main to advance beyond %s, got %s", pushedSHA1, pushedSHA2)
+	}
+	if err := tt.Click("Done"); err != nil {
+		t.Fatalf("Click Done 2: %v", err)
+	}
+	waitUIE2E(t, tt, "Remotes dialog closed 2", func() bool {
+		return !m.RemotesState.Open.Peek()
+	})
+
+	// 2. RF #8: Cancel during live askpass prompt -> PG killed < 2s, zero orphan PIDs, queue unblocked.
+	m.AskpassState.SetStore(askpass.NewFallbackStore(askpass.NewMemorySecretStore()))
+	runRawJJ(t, jjBin, repoDir, "new", "main", "-m", "cancel askpass commit")
+	mustWriteFile(t, filepath.Join(repoDir, "auth.txt"), "v3 cancel\n")
+	runRawJJ(t, jjBin, repoDir, "bookmark", "set", "main", "-r", "@")
+	m.Refresh()
+	waitLogReady(t, tt, m)
+
+	if err := tt.Click("Push"); err != nil {
+		t.Fatalf("Click Push (cancel flow): %v", err)
+	}
+	waitUIE2E(t, tt, "Remotes dialog ready for cancel flow", func() bool {
+		return m.RemotesState.Open.Peek() && m.RemotesState.SelectedBookmark.Peek() == "main"
+	})
+	if err := tt.Click("Confirm Push"); err != nil {
+		t.Fatalf("Click Confirm Push (cancel flow): %v", err)
+	}
+	waitUIE2E(t, tt, "Askpass prompt opens for live git/jj process group", func() bool {
+		return m.AskpassState.Open.Peek()
+	})
+
+	mu.Lock()
+	askpassPID := lastReq.PID
+	mu.Unlock()
+	if askpassPID <= 0 {
+		t.Fatalf("expected live askpass child PID > 0, got %+v", lastReq)
+	}
+
+	cancelStart := time.Now()
+	if err := tt.Click("Cancel Auth"); err != nil {
+		t.Fatalf("Click Cancel Auth: %v", err)
+	}
+	waitUIE2E(t, tt, "Push stops promptly after Cancel Auth", func() bool {
+		return !m.RemotesState.Running.Peek() && !m.AskpassState.Open.Peek()
+	})
+	if elapsed := time.Since(cancelStart); elapsed >= 2*time.Second {
+		t.Fatalf("process-group cancel took %v (want < 2s)", elapsed)
+	}
+	if m.RemotesState.ErrMsg.Peek() == "" {
+		t.Fatal("expected error message in Remotes dialog after Cancel Auth")
+	}
+
+	pidDeadDeadline := time.Now().Add(2 * time.Second)
+	for isPIDAliveE2E(askpassPID) && time.Now().Before(pidDeadDeadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if isPIDAliveE2E(askpassPID) {
+		t.Fatalf("orphan askpass child PID %d still alive >2s after cancel", askpassPID)
+	}
+
+	// Write queue must be completely unblocked right after cancel.
+	postCh := svc.Submit(t.Context(), repo.WriteOp{
+		Label:    "Describe after cancel",
+		Args:     jj.DescribeStdinArgs("@"),
+		Stdin:    []byte("queue unblocked after cancel"),
+		HasStdin: true,
+		Undoable: true,
+	})
+	select {
+	case res := <-postCh:
+		if res.Err != nil {
+			t.Fatalf("follow-up queued write failed after askpass cancel: %v", res.Err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("write queue remained blocked after askpass cancel")
+	}
+
+	if err := tt.Click("Done"); err != nil {
+		t.Fatalf("Click Done after cancel: %v", err)
+	}
+	waitUIE2E(t, tt, "Remotes dialog closed 3", func() bool {
+		return !m.RemotesState.Open.Peek()
+	})
+
+	// 3. SSH host-key verification yes/no prompt via jj-cliente-askpass subprocess.
+	srvBridge := svc.BridgeServer()
+	if srvBridge == nil {
+		t.Fatal("expected initialized per-Service bridge server")
+	}
+	sshSess := askpass.NewSession(m.AskpassState, func() {})
+	dispatch := func(fn func()) {
+		if p := m.GetPost(); p != nil {
+			p(fn)
+			return
+		}
+		fn()
+	}
+	runSSHSub := func(reqID, button string) {
+		unreg := srvBridge.Register(reqID, func(hctx context.Context, req bridge.Request) bridge.Response {
+			return sshSess.Handle(hctx, req, dispatch)
+		})
+		defer unreg()
+
+		type out struct {
+			code int
+			out  string
+			err  string
+		}
+		doneCh := make(chan out, 1)
+		go func() {
+			cmd := exec.Command(askpassBin, "The authenticity of host 'example.com' can't be established.\nED25519 key fingerprint is SHA256:abc123xyz.\nAre you sure you want to continue connecting (yes/no/[fingerprint])?")
+			cmd.Env = append(bridge.StripEnv(os.Environ()),
+				bridge.EnvSock+"="+srvBridge.Path,
+				bridge.EnvToken+"="+srvBridge.Token,
+				bridge.EnvRequestID+"="+reqID,
+			)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			err := cmd.Run()
+			code := 0
+			if err != nil {
+				if ee, ok := err.(*exec.ExitError); ok {
+					code = ee.ExitCode()
+				} else {
+					code = -1
+				}
+			}
+			doneCh <- out{code: code, out: stdout.String(), err: stderr.String()}
+		}()
+
+		waitUIE2E(t, tt, "SSH host-key prompt opens for "+button, func() bool {
+			return m.AskpassState.Open.Peek() &&
+				m.AskpassState.Kind.Peek() == askpass.PromptHostKeyYesNo &&
+				tt.HasText("SHA256:abc123xyz")
+		})
+		if err := tt.Click(button); err != nil {
+			t.Fatalf("Click %q: %v", button, err)
+		}
+		res := <-doneCh
+		if res.code != 0 {
+			t.Fatalf("askpass SSH host-key failed: code=%d stderr=%q", res.code, res.err)
+		}
+		wantVal := "yes\n"
+		if strings.Contains(button, "no") {
+			wantVal = "no\n"
+		}
+		if res.out != wantVal {
+			t.Fatalf("askpass stdout = %q, want %q", res.out, wantVal)
+		}
+	}
+	runSSHSub("ssh-hk-yes", "Trust & Continue (yes)")
+	runSSHSub("ssh-hk-no", "Reject (no)")
+
+	if u := tt.Untracked(); len(u) != 0 {
+		t.Fatalf("unexpected untracked elements in E2E askpass flow: %v", u)
 	}
 }

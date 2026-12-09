@@ -26,6 +26,7 @@ type CommandLog struct {
 	cap      int
 	entries  []CommandEntry
 	onUpdate func()
+	redactor *Redactor
 }
 
 // NewCommandLog creates a CommandLog retaining up to capacity entries (default 500).
@@ -34,8 +35,25 @@ func NewCommandLog(capacity int) *CommandLog {
 		capacity = defaultCommandLogCapacity
 	}
 	return &CommandLog{
-		cap: capacity,
+		cap:      capacity,
+		redactor: NewRedactor(),
 	}
+}
+
+// RegisterSecret registers a sensitive value to be redacted from all logged commands and stderr.
+func (l *CommandLog) RegisterSecret(secret string) {
+	if l == nil || l.redactor == nil {
+		return
+	}
+	l.redactor.Register(secret)
+}
+
+// Redact scrubs registered secrets and URL-embedded credentials from s.
+func (l *CommandLog) Redact(s string) string {
+	if l == nil {
+		return redactURLCreds(s)
+	}
+	return l.redactor.Redact(s)
 }
 
 // SetOnUpdate registers a callback invoked outside the lock whenever entries change.
@@ -48,13 +66,21 @@ func (l *CommandLog) SetOnUpdate(fn func()) {
 	l.mu.Unlock()
 }
 
-// Add appends e to the log, evicting the oldest entries past capacity.
+// Add appends e to the log after redacting secrets, evicting the oldest entries past capacity.
 func (l *CommandLog) Add(e CommandEntry) {
 	if l == nil {
 		return
 	}
+	if l.redactor != nil {
+		e.Command = l.redactor.Redact(e.Command)
+		e.Args = l.redactor.RedactArgs(e.Args)
+		e.Stderr = l.redactor.Redact(e.Stderr)
+	} else {
+		e.Command = redactURLCreds(e.Command)
+		e.Args = append([]string(nil), e.Args...)
+		e.Stderr = redactURLCreds(e.Stderr)
+	}
 	l.mu.Lock()
-	e.Args = append([]string(nil), e.Args...)
 	if len(l.entries) >= l.cap {
 		drop := len(l.entries) - l.cap + 1
 		copy(l.entries, l.entries[drop:])

@@ -42,6 +42,7 @@ type Request struct {
 	RepoID    string   `json:"repoId"`
 	Kind      string   `json:"kind"`
 	Args      []string `json:"args"`
+	PID       int      `json:"pid,omitempty"`
 }
 
 // Response represents the bridge server's reply to a tool or askpass request.
@@ -387,6 +388,7 @@ func runToolIO(kind string, args []string, stdout, stderr io.Writer) int {
 		RequestID: reqID,
 		Kind:      kind,
 		Args:      sendArgs,
+		PID:       os.Getpid(),
 	})
 	_ = conn.SetWriteDeadline(time.Time{})
 	if encErr != nil {
@@ -455,6 +457,40 @@ func ToolConfig(exe string) []string {
 	return args
 }
 
+// AskpassEnv returns child environment overrides routing Git/SSH password and
+// host-key prompts through askpassBin without falling back to terminal TTY prompts.
+func AskpassEnv(askpassBin string, baseEnv []string) []string {
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+	if bin := strings.TrimSpace(askpassBin); bin != "" {
+		env = append(env,
+			"GIT_ASKPASS="+bin,
+			"SSH_ASKPASS="+bin,
+			"SSH_ASKPASS_REQUIRE=force",
+		)
+	}
+	if runtime.GOOS != "windows" && !hasNonEmptyEnv(baseEnv, "DISPLAY") {
+		env = append(env, "DISPLAY=:0")
+	}
+	return env
+}
+
+func hasNonEmptyEnv(env []string, key string) bool {
+	for _, entry := range env {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		if runtime.GOOS == "windows" {
+			if strings.EqualFold(k, key) && strings.TrimSpace(v) != "" {
+				return true
+			}
+		} else if k == key && strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // StripEnv returns a copy of env with leaked bridge and askpass variables removed.
 func StripEnv(env []string) []string {
 	if len(env) == 0 {
@@ -478,14 +514,15 @@ func isStrippedEnvKey(key string) bool {
 			strings.EqualFold(key, EnvToken),
 			strings.EqualFold(key, EnvRequestID),
 			strings.EqualFold(key, "GIT_ASKPASS"),
-			strings.EqualFold(key, "SSH_ASKPASS"):
+			strings.EqualFold(key, "SSH_ASKPASS"),
+			strings.EqualFold(key, "SSH_ASKPASS_REQUIRE"):
 			return true
 		default:
 			return false
 		}
 	}
 	switch key {
-	case EnvSock, EnvToken, EnvRequestID, "GIT_ASKPASS", "SSH_ASKPASS":
+	case EnvSock, EnvToken, EnvRequestID, "GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE":
 		return true
 	default:
 		return false

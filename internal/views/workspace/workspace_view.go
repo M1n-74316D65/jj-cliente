@@ -26,6 +26,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/askpass"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/bookmarks"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/cmdlog"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/describe"
@@ -101,6 +102,7 @@ type Model struct {
 	DivergenceState *divergence.State
 	RebaseState     *rebase.State
 	RemotesState    *remotes.State
+	AskpassState    *askpass.State
 	DiffState       *diffview.State
 	HunkPicker      *hunkpicker.State
 	MsgEditor       *msgeditor.State
@@ -297,6 +299,13 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 	}
 	m.RemotesState.OnRefreshRemotes = func() {
 		m.reloadRemotesAndBookmarks()
+	}
+	m.AskpassState = askpass.NewState(askpass.NewFallbackStore(askpass.MyGoSecretStore{}))
+	m.AskpassState.OnSecretUsed = func(sec string) {
+		app.RegisterCrashSecret(sec)
+		if m.svc != nil {
+			m.svc.RegisterSecret(sec)
+		}
 	}
 	m.BookmarksState = bookmarks.NewState(m.SelectedCommitID, m.ShowGitRemote)
 	m.BookmarksState.OnCreate = func(name, rev string) {
@@ -699,6 +708,7 @@ func (m *Model) View() {
 	msgeditor.View(m.MsgEditor)
 	mergeeditor.View(m.MergeEditor)
 	remotes.View(m.RemotesState)
+	askpass.View(m.AskpassState)
 	command.Palette(m.Palette, m.paletteItems, m.runCommand)
 	ui.AlertDialog(m.immEditDialogOpen, "Revision is immutable", m.immEditDialogMsg,
 		ui.AlertButton{Label: "Cancel"},
@@ -1857,20 +1867,52 @@ func (m *Model) runRemoteWrite(label string, args []string, onLine func(string),
 	}
 	opCtx, cancel := context.WithCancel(baseCtx)
 	op := repo.WriteOp{
-		Label:    label,
-		Args:     args,
-		Undoable: true,
+		Label:          label,
+		Args:           args,
+		Undoable:       true,
+		EnableAskpass:  true,
+		SkipToolConfig: true,
 	}
 	if onLine != nil {
 		op.OnStderr = func(line string) {
+			redacted := m.svc.Redact(line)
 			m.dispatch(func() {
-				onLine(line)
+				onLine(redacted)
 			})
 		}
 	}
-	ch := m.svc.Submit(opCtx, op)
+	session := askpass.NewSession(m.AskpassState, cancel)
+	ch := m.svc.SubmitInteractive(opCtx, op, func(hctx context.Context, req bridge.Request) bridge.Response {
+		if req.Kind != "askpass" {
+			return bridge.Response{OK: false, Error: "unsupported interactive tool during remote op: " + req.Kind}
+		}
+		return session.Handle(hctx, req, m.dispatch)
+	})
 	go func() {
 		res := <-ch
+		if len(res.Res.Stderr) > 0 {
+			res.Res.Stderr = []byte(m.svc.Redact(string(res.Res.Stderr)))
+		}
+		if len(res.Res.Stdout) > 0 {
+			res.Res.Stdout = []byte(m.svc.Redact(string(res.Res.Stdout)))
+		}
+		if res.Err != nil {
+			var cliErr *jj.CLIError
+			if errors.As(res.Err, &cliErr) {
+				cp := *cliErr
+				cp.Stderr = m.svc.Redact(cp.Stderr)
+				if len(cp.Args) > 0 {
+					redArgs := make([]string, len(cp.Args))
+					for i, a := range cp.Args {
+						redArgs[i] = m.svc.Redact(a)
+					}
+					cp.Args = redArgs
+				}
+				res.Err = &cp
+			} else if red := m.svc.Redact(res.Err.Error()); red != res.Err.Error() {
+				res.Err = errors.New(red)
+			}
+		}
 		m.dispatch(func() {
 			cancel()
 			if onDone != nil {
@@ -2263,6 +2305,9 @@ func (m *Model) Close() {
 	}
 	if m.RemotesState != nil {
 		m.RemotesState.Close()
+	}
+	if m.AskpassState != nil {
+		m.AskpassState.Close()
 	}
 	if m.Toasts != nil {
 		m.Toasts.Close()
