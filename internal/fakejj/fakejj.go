@@ -52,6 +52,17 @@ var (
 	_ jj.StdinWriter = (*Runner)(nil)
 )
 
+// IsReadOnlyAtOp reports whether ReadOnlyAtOp is enabled on this fake runner.
+func (r *Runner) IsReadOnlyAtOp() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	ro := r.ReadOnlyAtOp
+	r.mu.Unlock()
+	return ro
+}
+
 // QueueRead enqueues a scripted response for the next Read call.
 func (r *Runner) QueueRead(res jj.Result, err error) {
 	r.mu.Lock()

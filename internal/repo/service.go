@@ -25,26 +25,30 @@ const (
 
 // ServiceOptions configures a per-repository Service.
 type ServiceOptions struct {
-	Layout         jj.WorkspaceLayout
-	Version        jj.Version
-	Runner         jj.Runner
-	UserConfigRoot string
-	WatchFunc      WatchFunc
-	OnRepoChanged  func(ChangeKind)
-	OnStaleChanged func(stale bool, msg string)
-	OnSnapshotWarn func(msg string)
-	OnWatchWarning func(msg string)
+	Layout           jj.WorkspaceLayout
+	Version          jj.Version
+	Runner           jj.Runner
+	UserConfigRoot   string
+	WatchFunc        WatchFunc
+	SnapshotDebounce time.Duration
+	OnRepoChanged    func(ChangeKind)
+	OnStaleChanged   func(stale bool, msg string)
+	OnSnapshotWarn   func(msg string)
+	OnWatchWarning   func(msg string)
+	OnWarnings       func(warnings []jj.WarningKind, stderr string)
 }
 
-// Service coordinates all read/stream/watch/cache/command-log state for a
+// Service coordinates all read/stream/write/watch/cache/command-log state for a
 // single open repository window.
 type Service struct {
-	opts    ServiceOptions
-	rawRun  jj.Runner
-	runner  jj.Runner
-	cmdLog  *CommandLog
-	cache   *LRUCache
-	watcher *Watcher
+	opts       ServiceOptions
+	rawRun     jj.Runner
+	execRunner *jj.ExecRunner
+	runner     jj.Runner
+	cmdLog     *CommandLog
+	cache      *LRUCache
+	watcher    *Watcher
+	writeQ     *writeQueue
 
 	stale atomic.Bool
 
@@ -104,11 +108,14 @@ func NewService(opts ServiceOptions) *Service {
 					IsWrite:   isWrite,
 				})
 			}
+			s.execRunner = &copyRunner
 			s.runner = &copyRunner
 		} else {
 			s.runner = &loggingRunner{inner: opts.Runner, log: cmdLog}
 		}
 	}
+
+	s.writeQ = newWriteQueue(s, opts.SnapshotDebounce)
 
 	s.watcher = NewWatcher(opts.Layout, opts.WatchFunc, WatchCallbacks{
 		OnOpHeads: func() {
@@ -155,6 +162,53 @@ func (s *Service) IsStale() bool {
 	return s.stale.Load()
 }
 
+// SetAtOp enters (non-empty opID) or exits ("") read-only --at-op preview mode.
+func (s *Service) SetAtOp(opID string) {
+	trimmed := strings.TrimSpace(opID)
+	s.metaMu.Lock()
+	s.atOp = trimmed
+	if s.execRunner != nil {
+		s.execRunner.ReadOnlyAtOp = trimmed != ""
+	}
+	s.metaMu.Unlock()
+}
+
+// AtOp returns the active --at-op preview operation ID, or "" if viewing head.
+func (s *Service) AtOp() string {
+	s.metaMu.RLock()
+	op := s.atOp
+	s.metaMu.RUnlock()
+	return op
+}
+
+// CurrentOpID returns the last known repository operation ID.
+func (s *Service) CurrentOpID() string {
+	s.metaMu.RLock()
+	op := s.opID
+	s.metaMu.RUnlock()
+	return op
+}
+
+// ReadOnlyAtOp reports whether mutations are locked due to --at-op preview or runner config.
+func (s *Service) ReadOnlyAtOp() bool {
+	if s == nil {
+		return false
+	}
+	if s.AtOp() != "" {
+		return true
+	}
+	s.metaMu.RLock()
+	execRO := s.execRunner != nil && s.execRunner.ReadOnlyAtOp
+	s.metaMu.RUnlock()
+	if execRO {
+		return true
+	}
+	if ro, ok := s.rawRun.(interface{ IsReadOnlyAtOp() bool }); ok && ro.IsReadOnlyAtOp() {
+		return true
+	}
+	return false
+}
+
 // WorkspaceWatchDegraded reports whether the workspace watcher fell back to
 // focus-regained refreshes due to ErrWatchLimit/ENOSPC.
 func (s *Service) WorkspaceWatchDegraded() bool {
@@ -169,7 +223,7 @@ func (s *Service) StartWatching() error {
 	return s.watcher.Start(s.ctx)
 }
 
-// Close cancels in-flight commands and stops all repository file watchers.
+// Close cancels in-flight commands and stops all repository file watchers and queues.
 func (s *Service) Close() {
 	if s.closed.Swap(true) {
 		return
@@ -184,6 +238,7 @@ func (s *Service) Close() {
 	s.streamMu.Unlock()
 
 	s.cancel()
+	s.writeQ.close()
 	s.watcher.Close()
 }
 
@@ -207,7 +262,7 @@ func (s *Service) StreamLog(
 	s.logCancel = cancel
 	s.streamMu.Unlock()
 
-	args := jj.LogArgs(revset, limit, jj.ListTemplate(s.opts.Version))
+	args := s.applyAtOp(jj.LogArgs(revset, limit, jj.ListTemplate(s.opts.Version)))
 	go func() {
 		defer cancel()
 
@@ -401,15 +456,15 @@ func (s *Service) RefreshMetadata(ctx context.Context) (changed bool, opID strin
 	return changed, opID
 }
 
-// SnapshotIfClean runs `jj util snapshot` unless ErrStaleWorkingCopy is active,
-// surfacing any >1 MiB snapshot refusal warnings emitted on stderr.
+// SnapshotIfClean runs `jj util snapshot` unless ErrStaleWorkingCopy or ReadOnlyAtOp
+// is active, surfacing any >1 MiB snapshot refusal warnings emitted on stderr.
 func (s *Service) SnapshotIfClean(ctx context.Context) error {
-	if s.closed.Load() || s.runner == nil || s.IsStale() {
+	if s.closed.Load() || s.runner == nil || s.IsStale() || s.ReadOnlyAtOp() {
 		return nil
 	}
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
-	if s.closed.Load() || s.IsStale() {
+	if s.closed.Load() || s.IsStale() || s.ReadOnlyAtOp() {
 		return nil
 	}
 	res, err := s.runner.Write(ctx, jj.SnapshotArgs()...)
@@ -440,11 +495,11 @@ func (s *Service) handleOpHeadsEvent() {
 }
 
 func (s *Service) handleColocatedGitEvent() {
-	if s.closed.Load() || s.runner == nil || s.IsStale() {
+	if s.closed.Load() || s.runner == nil || s.IsStale() || s.ReadOnlyAtOp() {
 		return
 	}
 	s.syncMu.Lock()
-	if s.closed.Load() || s.IsStale() {
+	if s.closed.Load() || s.IsStale() || s.ReadOnlyAtOp() {
 		s.syncMu.Unlock()
 		return
 	}
@@ -460,13 +515,28 @@ func (s *Service) handleColocatedGitEvent() {
 	}
 }
 
-func (s *Service) handleWorkspaceEvent() {
-	if err := s.SnapshotIfClean(s.ctx); err != nil {
+// RequestSnapshot schedules a coalesced, debounced workspace snapshot unless
+// ErrStaleWorkingCopy or ReadOnlyAtOp is active.
+func (s *Service) RequestSnapshot() {
+	if s == nil || s.writeQ == nil {
 		return
 	}
-	if s.opts.OnRepoChanged != nil {
-		s.opts.OnRepoChanged(ChangeWorkspace)
+	s.writeQ.requestSnapshot()
+}
+
+func (s *Service) handleWorkspaceEvent() {
+	s.RequestSnapshot()
+}
+
+func (s *Service) applyAtOp(args []string) []string {
+	op := s.AtOp()
+	if op == "" {
+		return args
 	}
+	out := make([]string, 0, len(args)+1)
+	out = append(out, "--at-op="+op)
+	out = append(out, args...)
+	return out
 }
 
 func (s *Service) inspectWarnings(stderr string, err error) {
@@ -552,6 +622,11 @@ type loggingRunner struct {
 	log   *CommandLog
 }
 
+var (
+	_ jj.Runner      = (*loggingRunner)(nil)
+	_ jj.StdinWriter = (*loggingRunner)(nil)
+)
+
 func (l *loggingRunner) Read(ctx context.Context, args ...string) (jj.Result, error) {
 	start := time.Now()
 	res, err := l.inner.Read(ctx, args...)
@@ -562,6 +637,19 @@ func (l *loggingRunner) Read(ctx context.Context, args ...string) (jj.Result, er
 func (l *loggingRunner) Write(ctx context.Context, args ...string) (jj.Result, error) {
 	start := time.Now()
 	res, err := l.inner.Write(ctx, args...)
+	l.record(start, res, err, true, args)
+	return res, err
+}
+
+func (l *loggingRunner) WriteStdin(ctx context.Context, stdin []byte, args ...string) (jj.Result, error) {
+	start := time.Now()
+	sw, ok := l.inner.(jj.StdinWriter)
+	if !ok {
+		err := errors.New("repo: inner runner does not implement jj.StdinWriter")
+		l.record(start, jj.Result{}, err, true, args)
+		return jj.Result{}, err
+	}
+	res, err := sw.WriteStdin(ctx, stdin, args...)
 	l.record(start, res, err, true, args)
 	return res, err
 }
