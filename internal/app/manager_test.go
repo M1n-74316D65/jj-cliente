@@ -17,7 +17,7 @@ type fakeWindow struct {
 	onClose    func()
 }
 
-func (w *fakeWindow) Focus()          { w.focusCount++ }
+func (w *fakeWindow) Focus()            { w.focusCount++ }
 func (w *fakeWindow) SetTitle(t string) { w.title = t }
 func (w *fakeWindow) Close() {
 	if w.closed {

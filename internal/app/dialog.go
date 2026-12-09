@@ -31,8 +31,8 @@ func (NativeFolderPicker) PickDirectory(parent *mygo.Window, title string) (stri
 
 // FakeFolderPicker returns a scripted directory path or error for tests.
 type FakeFolderPicker struct {
-	Path string
-	Err  error
+	Path  string
+	Err   error
 	Calls int
 }
 

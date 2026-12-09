@@ -21,10 +21,10 @@ const (
 	prefShowGitRemote = "showGitRemote"
 	prefShowRawGraph  = "showRawGraph"
 
-	maxRecentRepos      = 20
-	maxRevsetHistory    = 30
-	defaultSplitWidth   = float32(440)
-	defaultDiffLayout   = "unified"
+	maxRecentRepos    = 20
+	maxRevsetHistory  = 30
+	defaultSplitWidth = float32(440)
+	defaultDiffLayout = "unified"
 )
 
 // PrefsStore abstracts persistent key-value JSON storage (production MyGo

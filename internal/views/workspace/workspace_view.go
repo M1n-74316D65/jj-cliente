@@ -37,11 +37,11 @@ type Model struct {
 
 	Post func(fn func())
 
-	Rows      *ui.Signal[[]logview.LogItem]
-	RawRows   *ui.Signal[[]jj.LogRow]
-	GraphLay  graph.Layout
-	LogLimit  *ui.Signal[int]
-	HasMore   bool
+	Rows     *ui.Signal[[]logview.LogItem]
+	RawRows  *ui.Signal[[]jj.LogRow]
+	GraphLay graph.Layout
+	LogLimit *ui.Signal[int]
+	HasMore  bool
 
 	SelectedCommitID *ui.Signal[string]
 	SelectedSet      *ui.Set[string]

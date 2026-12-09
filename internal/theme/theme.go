@@ -70,12 +70,12 @@ var (
 	BadgeDivergentBG   = s.LightDark(s.Hex("#fae8ff"), s.Hex("#701a75"))
 	BadgeDivergentText = s.LightDark(s.Hex("#a21caf"), s.Hex("#f0abfc"))
 
-	WarnBannerBG      = s.LightDark(s.Hex("#fffbeb"), s.Hex("#451a03"))
-	WarnBannerBorder  = s.LightDark(s.Hex("#f59e0b"), s.Hex("#b45309"))
-	DangerBannerBG    = s.LightDark(s.Hex("#fef2f2"), s.Hex("#450a0a"))
+	WarnBannerBG       = s.LightDark(s.Hex("#fffbeb"), s.Hex("#451a03"))
+	WarnBannerBorder   = s.LightDark(s.Hex("#f59e0b"), s.Hex("#b45309"))
+	DangerBannerBG     = s.LightDark(s.Hex("#fef2f2"), s.Hex("#450a0a"))
 	DangerBannerBorder = s.LightDark(s.Hex("#ef4444"), s.Hex("#b91c1c"))
-	InfoBannerBG      = s.LightDark(s.Hex("#eff6ff"), s.Hex("#172554"))
-	InfoBannerBorder  = s.LightDark(s.Hex("#3b82f6"), s.Hex("#1d4ed8"))
+	InfoBannerBG       = s.LightDark(s.Hex("#eff6ff"), s.Hex("#172554"))
+	InfoBannerBorder   = s.LightDark(s.Hex("#3b82f6"), s.Hex("#1d4ed8"))
 )
 
 // Pill returns compact pill styling using bg and fg colors.
