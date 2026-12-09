@@ -91,6 +91,20 @@ type Model struct {
 	selectedChangeID string
 	staleCommitID    string
 	pendingWCSelect  bool
+
+	immEditDialogOpen   *ui.Signal[bool]
+	immEditDialogMsg    *ui.Signal[string]
+	immEditTargetCommit string
+
+	abandonDialogOpen  *ui.Signal[bool]
+	abandonDialogTitle *ui.Signal[string]
+	abandonDialogMsg   *ui.Signal[string]
+	abandonTargetIDs   []string
+
+	restoreDialogOpen *ui.Signal[bool]
+	restoreDialogMsg  *ui.Signal[string]
+	restoreFromID     string
+	restoreIntoID     string
 }
 
 // NewModel creates a Workspace Model bound to svc and prefs.
@@ -110,39 +124,46 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 	pal.EmptyText = "No matching commands"
 
 	m := &Model{
-		svc:              svc,
-		prefs:            prefs,
-		Rows:             ui.NewSignalFunc([]logview.LogItem(nil), nil),
-		RawRows:          ui.NewSignalFunc([]jj.LogRow(nil), nil),
-		LogLimit:         ui.NewSignal(defaultLogLimit),
-		HasMore:          true,
-		SelectedCommitID: ui.NewSignal(""),
-		SelectedSet:      ui.NewSet[string](),
-		RevsetDraft:      ui.NewSignal("default"),
-		ActiveRevset:     ui.NewSignal("default"),
-		RevsetError:      ui.NewSignal(""),
-		LoadingLog:       ui.NewSignal(false),
-		Revision:         ui.NewSignalFunc[*repo.RevisionBundle](nil, nil),
-		RevisionVersion:  ui.NewSignal(0),
-		LoadingRev:       ui.NewSignal(false),
-		RevError:         ui.NewSignal(""),
-		SelectedFile:     ui.NewSignal(""),
-		ForceLoadPath:    ui.NewSignal(""),
-		DiffLayout:       ui.NewSignal(diffLay),
-		CompareFrom:      ui.NewSignal(""),
-		CompareTo:        ui.NewSignal(""),
-		CompareFiles:     ui.NewSignalFunc([]repo.FileDiff(nil), nil),
-		CmdLogOpen:       ui.NewSignal(false),
-		CmdEntries:       ui.NewSignalFunc([]repo.CommandEntry(nil), nil),
-		StaleWarning:     ui.NewSignal(""),
-		WatchWarning:     ui.NewSignal(""),
-		SnapshotWarning:  ui.NewSignal(""),
-		ShowGitRemote:    ui.NewSignal(prefs.ShowGitRemote()),
-		ShowRawGraph:     ui.NewSignal(prefs.ShowRawGraph()),
-		SplitWidth:       ui.NewSignal(prefs.SplitWidth()),
-		Palette:          pal,
-		OnOpenRepoDialog: onOpenRepo,
-		activated:        ui.NewSignal(""),
+		svc:                svc,
+		prefs:              prefs,
+		Rows:               ui.NewSignalFunc([]logview.LogItem(nil), nil),
+		RawRows:            ui.NewSignalFunc([]jj.LogRow(nil), nil),
+		LogLimit:           ui.NewSignal(defaultLogLimit),
+		HasMore:            true,
+		SelectedCommitID:   ui.NewSignal(""),
+		SelectedSet:        ui.NewSet[string](),
+		RevsetDraft:        ui.NewSignal("default"),
+		ActiveRevset:       ui.NewSignal("default"),
+		RevsetError:        ui.NewSignal(""),
+		LoadingLog:         ui.NewSignal(false),
+		Revision:           ui.NewSignalFunc[*repo.RevisionBundle](nil, nil),
+		RevisionVersion:    ui.NewSignal(0),
+		LoadingRev:         ui.NewSignal(false),
+		RevError:           ui.NewSignal(""),
+		SelectedFile:       ui.NewSignal(""),
+		ForceLoadPath:      ui.NewSignal(""),
+		DiffLayout:         ui.NewSignal(diffLay),
+		CompareFrom:        ui.NewSignal(""),
+		CompareTo:          ui.NewSignal(""),
+		CompareFiles:       ui.NewSignalFunc([]repo.FileDiff(nil), nil),
+		CmdLogOpen:         ui.NewSignal(false),
+		CmdEntries:         ui.NewSignalFunc([]repo.CommandEntry(nil), nil),
+		StaleWarning:       ui.NewSignal(""),
+		WatchWarning:       ui.NewSignal(""),
+		SnapshotWarning:    ui.NewSignal(""),
+		ShowGitRemote:      ui.NewSignal(prefs.ShowGitRemote()),
+		ShowRawGraph:       ui.NewSignal(prefs.ShowRawGraph()),
+		SplitWidth:         ui.NewSignal(prefs.SplitWidth()),
+		Palette:            pal,
+		OnOpenRepoDialog:   onOpenRepo,
+		activated:          ui.NewSignal(""),
+		immEditDialogOpen:  ui.NewSignal(false),
+		immEditDialogMsg:   ui.NewSignal(""),
+		abandonDialogOpen:  ui.NewSignal(false),
+		abandonDialogTitle: ui.NewSignal("Abandon Revision?"),
+		abandonDialogMsg:   ui.NewSignal(""),
+		restoreDialogOpen:  ui.NewSignal(false),
+		restoreDialogMsg:   ui.NewSignal(""),
 	}
 	m.Toasts = toast.NewState(toast.DefaultAutoHide, m.dispatch)
 	m.DescribeState = describe.NewState()
@@ -180,6 +201,42 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 			rev := "::" + commitID
 			m.RevsetDraft.Set(rev)
 			m.ApplyRevset(rev)
+		},
+		OnNewChild: func(commitID string) {
+			m.NewChild(commitID)
+		},
+		OnNewMerge: func(commitIDs []string) {
+			m.NewMerge(commitIDs)
+		},
+		OnNewAfter: func(commitID string) {
+			m.NewAfter(commitID)
+		},
+		OnNewBefore: func(commitID string) {
+			m.NewBefore(commitID)
+		},
+		OnEdit: func(row jj.LogRow) {
+			m.EditRevision(row)
+		},
+		OnAbandon: func(rows []jj.LogRow, confirm bool) {
+			m.AbandonRevisions(rows, confirm)
+		},
+		OnDuplicate: func(commitIDs []string) {
+			m.DuplicateRevisions(commitIDs)
+		},
+		OnRevert: func(commitIDs []string) {
+			m.RevertRevisions(commitIDs)
+		},
+		OnRestoreFromParent: func(row jj.LogRow) {
+			m.RestoreFromParent(row)
+		},
+		OnParallelize: func(commitIDs []string) {
+			m.ParallelizeRevisions(commitIDs)
+		},
+		OnSimplifyParents: func(commitIDs []string) {
+			m.SimplifyParents(commitIDs)
+		},
+		OnSquashIntoParent: func(row jj.LogRow) {
+			m.SquashIntoParent(row)
 		},
 	}
 
@@ -416,6 +473,24 @@ func (m *Model) View() {
 
 	toast.View(m.Toasts)
 	command.Palette(m.Palette, m.paletteItems, m.runCommand)
+	ui.AlertDialog(m.immEditDialogOpen, "Revision is immutable", m.immEditDialogMsg,
+		ui.AlertButton{Label: "Cancel"},
+		ui.AlertButton{Label: "Create Child (jj new)", OnClick: func() {
+			m.NewChild(m.immEditTargetCommit)
+		}},
+	)
+	ui.AlertDialog(m.abandonDialogOpen, m.abandonDialogTitle, m.abandonDialogMsg,
+		ui.AlertButton{Label: "Cancel"},
+		ui.AlertButton{Label: "Abandon", Destructive: true, OnClick: func() {
+			m.executeAbandon(m.abandonTargetIDs)
+		}},
+	)
+	ui.AlertDialog(m.restoreDialogOpen, "Restore from Parent?", m.restoreDialogMsg,
+		ui.AlertButton{Label: "Cancel"},
+		ui.AlertButton{Label: "Restore", Destructive: true, OnClick: func() {
+			m.executeRestore(m.restoreFromID, m.restoreIntoID)
+		}},
+	)
 }
 
 // NotifyWarnings surfaces non-fatal Jujutsu warnings emitted on stderr as toasts.
@@ -692,6 +767,245 @@ func (m *Model) CommitWorkingCopy(msg string) {
 		}
 		if m.DescribeState != nil && changeID != "" {
 			m.DescribeState.MarkCommitted(changeID)
+		}
+	})
+}
+
+// NewChild creates a new empty child revision on top of commitID via `jj new -r <id>`.
+func (m *Model) NewChild(commitID string) {
+	if m.svc == nil || commitID == "" {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "New child",
+		Args:     jj.NewArgs([]string{commitID}, nil, nil, "", false),
+		Undoable: true,
+	}, func(_ repo.WriteResult) {
+		m.pendingWCSelect = true
+		m.selectedChangeID = ""
+	})
+}
+
+// NewMerge creates a merge child revision with multiple parents via `jj new -r A -r B`.
+func (m *Model) NewMerge(commitIDs []string) {
+	if m.svc == nil || len(commitIDs) < 2 {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "New merge",
+		Args:     jj.NewArgs(commitIDs, nil, nil, "", false),
+		Undoable: true,
+	}, func(_ repo.WriteResult) {
+		m.pendingWCSelect = true
+		m.selectedChangeID = ""
+	})
+}
+
+// NewAfter creates a new revision inserted after commitID via `jj new -A <id>`.
+func (m *Model) NewAfter(commitID string) {
+	if m.svc == nil || commitID == "" {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "New after",
+		Args:     jj.NewArgs(nil, []string{commitID}, nil, "", false),
+		Undoable: true,
+	}, func(_ repo.WriteResult) {
+		m.pendingWCSelect = true
+		m.selectedChangeID = ""
+	})
+}
+
+// NewBefore creates a new revision inserted before commitID via `jj new -B <id>`.
+func (m *Model) NewBefore(commitID string) {
+	if m.svc == nil || commitID == "" {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "New before",
+		Args:     jj.NewArgs(nil, nil, []string{commitID}, "", false),
+		Undoable: true,
+	}, func(_ repo.WriteResult) {
+		m.pendingWCSelect = true
+		m.selectedChangeID = ""
+	})
+}
+
+// EditRevision runs `jj edit -r <id>`, or opens a confirmation dialog offering
+// `jj new` when the target revision is immutable.
+func (m *Model) EditRevision(row jj.LogRow) {
+	if m.svc == nil || row.CommitID == "" || row.IsRoot() {
+		return
+	}
+	if row.Immutable {
+		short := row.ChangeShort.Prefix + row.ChangeShort.Rest
+		if short == "" {
+			short = row.CommitID
+		}
+		m.immEditTargetCommit = row.CommitID
+		m.immEditDialogMsg.Set(fmt.Sprintf("Revision %s is immutable. Create a child revision with `jj new` instead?", short))
+		m.immEditDialogOpen.Set(true)
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Edit",
+		Args:     jj.EditArgs(row.CommitID),
+		Undoable: true,
+	}, func(_ repo.WriteResult) {
+		m.pendingWCSelect = true
+		m.selectedChangeID = row.ChangeID
+	})
+}
+
+// AbandonRevisions abandons rows, prompting with a confirmation AlertDialog when
+// confirm is true (such as keyboard `a` or multi-revision abandon).
+func (m *Model) AbandonRevisions(rows []jj.LogRow, confirm bool) {
+	if m.svc == nil || len(rows) == 0 {
+		return
+	}
+	var ids []string
+	for _, r := range rows {
+		if r.IsRoot() || r.Immutable || r.CommitID == "" {
+			return
+		}
+		ids = append(ids, r.CommitID)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	if confirm {
+		m.abandonTargetIDs = ids
+		if len(ids) == 1 {
+			short := rows[0].ChangeShort.Prefix + rows[0].ChangeShort.Rest
+			if short == "" {
+				short = ids[0]
+			}
+			m.abandonDialogTitle.Set("Abandon Revision?")
+			m.abandonDialogMsg.Set(fmt.Sprintf("Abandon revision %s? You can undo this afterwards with Undo.", short))
+		} else {
+			m.abandonDialogTitle.Set(fmt.Sprintf("Abandon %d Revisions?", len(ids)))
+			m.abandonDialogMsg.Set(fmt.Sprintf("Abandon %d selected revisions? You can undo this afterwards with Undo.", len(ids)))
+		}
+		m.abandonDialogOpen.Set(true)
+		return
+	}
+	m.executeAbandon(ids)
+}
+
+func (m *Model) executeAbandon(commitIDs []string) {
+	if m.svc == nil || len(commitIDs) == 0 {
+		return
+	}
+	label := "Abandon"
+	if len(commitIDs) > 1 {
+		label = fmt.Sprintf("Abandon %d revisions", len(commitIDs))
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    label,
+		Args:     jj.AbandonArgs(commitIDs...),
+		Undoable: true,
+	}, func(_ repo.WriteResult) {
+		curSel := m.SelectedCommitID.Peek()
+		for _, id := range commitIDs {
+			m.SelectedSet.Delete(id)
+			if id == curSel {
+				m.selectedChangeID = ""
+				m.staleCommitID = id
+			}
+		}
+	})
+}
+
+// DuplicateRevisions duplicates commitIDs via `jj duplicate -r ...`.
+func (m *Model) DuplicateRevisions(commitIDs []string) {
+	if m.svc == nil || len(commitIDs) == 0 {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Duplicate",
+		Args:     jj.DuplicateArgs(commitIDs, nil, nil, nil),
+		Undoable: true,
+	}, nil)
+}
+
+// RevertRevisions applies the reverse of commitIDs onto `@` via `jj revert -r ... -o @`.
+func (m *Model) RevertRevisions(commitIDs []string) {
+	if m.svc == nil || len(commitIDs) == 0 {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Revert",
+		Args:     jj.RevertArgs(commitIDs, []string{"@"}, nil, nil),
+		Undoable: true,
+	}, nil)
+}
+
+// RestoreFromParent prompts for confirmation before restoring row from its first parent.
+func (m *Model) RestoreFromParent(row jj.LogRow) {
+	if m.svc == nil || row.CommitID == "" || row.IsRoot() || row.Immutable || len(row.Parents) == 0 {
+		return
+	}
+	short := row.ChangeShort.Prefix + row.ChangeShort.Rest
+	if short == "" {
+		short = row.CommitID
+	}
+	m.restoreFromID = row.Parents[0]
+	m.restoreIntoID = row.CommitID
+	m.restoreDialogMsg.Set(fmt.Sprintf("Restore all files in %s from its parent revision?", short))
+	m.restoreDialogOpen.Set(true)
+}
+
+func (m *Model) executeRestore(from, into string) {
+	if m.svc == nil || from == "" || into == "" {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Restore from parent",
+		Args:     jj.RestoreArgs(from, into),
+		Undoable: true,
+	}, func(_ repo.WriteResult) {
+		m.staleCommitID = into
+	})
+}
+
+// ParallelizeRevisions runs `jj parallelize -r ...` on commitIDs.
+func (m *Model) ParallelizeRevisions(commitIDs []string) {
+	if m.svc == nil || len(commitIDs) < 2 {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Parallelize",
+		Args:     jj.ParallelizeArgs(commitIDs...),
+		Undoable: true,
+	}, nil)
+}
+
+// SimplifyParents runs `jj simplify-parents -r ...` on commitIDs.
+func (m *Model) SimplifyParents(commitIDs []string) {
+	if m.svc == nil || len(commitIDs) == 0 {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Simplify parents",
+		Args:     jj.SimplifyParentsArgs(commitIDs...),
+		Undoable: true,
+	}, nil)
+}
+
+// SquashIntoParent squashes row into its parent via `jj squash -r <id>`.
+func (m *Model) SquashIntoParent(row jj.LogRow) {
+	if m.svc == nil || row.CommitID == "" || row.IsRoot() || row.Immutable || len(row.Parents) == 0 {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Squash into parent",
+		Args:     jj.SquashArgs([]string{row.CommitID}, "", "", false, false),
+		Undoable: true,
+	}, func(_ repo.WriteResult) {
+		m.pendingWCSelect = row.WC
+		m.staleCommitID = row.CommitID
+		if row.WC {
+			m.selectedChangeID = ""
 		}
 	})
 }

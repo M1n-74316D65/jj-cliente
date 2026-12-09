@@ -16,8 +16,6 @@ import (
 )
 
 func TestWorkspace_InlineDescribeAndCommitDraftPersistence(t *testing.T) {
-	t.Parallel()
-
 	var mu sync.Mutex
 	curOp := "op-desc-1"
 	cidWC := strings.Repeat("a", 40)

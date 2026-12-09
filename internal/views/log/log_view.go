@@ -71,12 +71,25 @@ type State struct {
 	RevsetInputEl ui.Element
 	ListEl        ui.Element
 
-	OnApplyRevset   func(revset string)
-	OnLoadMore      func(lastVisible int)
-	OnActivateRow   func(item LogItem)
-	OnCopyText      func(text string)
-	OnCompareWithWC func(commitID string)
-	OnShowAncestors func(commitID string)
+	OnApplyRevset       func(revset string)
+	OnLoadMore          func(lastVisible int)
+	OnActivateRow       func(item LogItem)
+	OnCopyText          func(text string)
+	OnCompareWithWC     func(commitID string)
+	OnShowAncestors     func(commitID string)
+	OnNewChild          func(commitID string)
+	OnNewMerge          func(commitIDs []string)
+	OnNewAfter          func(commitID string)
+	OnNewBefore         func(commitID string)
+	OnEdit              func(row jj.LogRow)
+	OnAbandon           func(rows []jj.LogRow, confirm bool)
+	OnDuplicate         func(commitIDs []string)
+	OnRevert            func(commitIDs []string)
+	OnRestoreFromParent func(row jj.LogRow)
+	OnParallelize       func(commitIDs []string)
+	OnSimplifyParents   func(commitIDs []string)
+	OnSquashIntoParent  func(row jj.LogRow)
+	OnOpenRebase        func(commitIDs []string)
 }
 
 // AccessibleRowLabel builds a screen-reader label describing change/commit ID,
@@ -233,7 +246,20 @@ func View(st *State) {
 			Style(s.Grow(1), s.Width(s.Fill))
 
 		listEl.OnKey(func(e ui.KeyEvent) bool {
-			if ui.Current().FocusTakesText() || e.Mods != 0 {
+			if ui.Current().FocusTakesText() {
+				return false
+			}
+			if e.Key == ui.KeyR && e.Mods == ui.Shift {
+				if it, ok := selectedItem(st); ok && st.OnOpenRebase != nil {
+					sel := selectedRows(st, it.Row)
+					if !anyRoot(sel) && !anyImmutable(sel) {
+						st.OnOpenRebase(rowCommitIDs(sel))
+						return true
+					}
+				}
+				return false
+			}
+			if e.Mods != 0 {
 				return false
 			}
 			switch e.Key {
@@ -251,6 +277,37 @@ func View(st *State) {
 			case ui.KeyG:
 				jumpToWorkingCopy(st)
 				return true
+			case ui.KeyN:
+				if it, ok := selectedItem(st); ok && st.OnNewChild != nil {
+					st.OnNewChild(it.Key())
+					return true
+				}
+			case ui.KeyE:
+				if it, ok := selectedItem(st); ok && !it.Row.IsRoot() && st.OnEdit != nil {
+					st.OnEdit(it.Row)
+					return true
+				}
+			case ui.KeyA:
+				if it, ok := selectedItem(st); ok && st.OnAbandon != nil {
+					sel := selectedRows(st, it.Row)
+					if !anyRoot(sel) && !anyImmutable(sel) {
+						st.OnAbandon(sel, true)
+						return true
+					}
+				}
+			case ui.KeyD:
+				if it, ok := selectedItem(st); ok && st.OnDuplicate != nil {
+					sel := selectedRows(st, it.Row)
+					if !anyRoot(sel) {
+						st.OnDuplicate(rowCommitIDs(sel))
+						return true
+					}
+				}
+			case ui.KeyS:
+				if it, ok := selectedItem(st); ok && !it.Row.IsRoot() && !it.Row.Immutable && len(it.Row.Parents) > 0 && st.OnSquashIntoParent != nil {
+					st.OnSquashIntoParent(it.Row)
+					return true
+				}
 			}
 			return false
 		}).Ref(&st.ListEl)
@@ -262,6 +319,13 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 	isRoot := row.IsRoot()
 
 	r.Element().ContextMenu(func(m *ui.Menu) {
+		sel := selectedRows(st, row)
+		ids := rowCommitIDs(sel)
+		multi := len(sel) >= 2
+		hasRoot := anyRoot(sel)
+		hasImm := anyImmutable(sel)
+		hasParent := len(row.Parents) > 0
+
 		m.Item("Copy Change ID").OnClick(func() {
 			if st.OnCopyText != nil {
 				st.OnCopyText(row.ChangeID)
@@ -283,9 +347,72 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 			}
 		})
 		m.Separator()
-		// Root and read-only M1 actions remain explicitly disabled.
-		m.Item("Edit revision (M2)").Disabled(true)
-		m.Item("Abandon revision (M2)").Danger().Disabled(isRoot || true)
+		m.Item("New child").Disabled(st.OnNewChild == nil).OnClick(func() {
+			if st.OnNewChild != nil {
+				st.OnNewChild(row.CommitID)
+			}
+		})
+		m.Item("New merge").Disabled(!multi || st.OnNewMerge == nil).OnClick(func() {
+			if st.OnNewMerge != nil {
+				st.OnNewMerge(ids)
+			}
+		})
+		m.Item("New after").Disabled(isRoot || st.OnNewAfter == nil).OnClick(func() {
+			if st.OnNewAfter != nil {
+				st.OnNewAfter(row.CommitID)
+			}
+		})
+		m.Item("New before").Disabled(isRoot || st.OnNewBefore == nil).OnClick(func() {
+			if st.OnNewBefore != nil {
+				st.OnNewBefore(row.CommitID)
+			}
+		})
+		m.Separator()
+		m.Item("Edit").Disabled(isRoot || st.OnEdit == nil).OnClick(func() {
+			if st.OnEdit != nil {
+				st.OnEdit(row)
+			}
+		})
+		m.Item("Abandon").Danger().Disabled(hasRoot || hasImm || st.OnAbandon == nil).OnClick(func() {
+			if st.OnAbandon != nil {
+				st.OnAbandon(sel, len(sel) > 1)
+			}
+		})
+		m.Item("Duplicate").Disabled(hasRoot || st.OnDuplicate == nil).OnClick(func() {
+			if st.OnDuplicate != nil {
+				st.OnDuplicate(ids)
+			}
+		})
+		m.Item("Revert").Disabled(hasRoot || st.OnRevert == nil).OnClick(func() {
+			if st.OnRevert != nil {
+				st.OnRevert(ids)
+			}
+		})
+		m.Item("Restore from parent…").Disabled(isRoot || row.Immutable || !hasParent || st.OnRestoreFromParent == nil).OnClick(func() {
+			if st.OnRestoreFromParent != nil {
+				st.OnRestoreFromParent(row)
+			}
+		})
+		m.Item("Parallelize").Disabled(!multi || hasRoot || hasImm || st.OnParallelize == nil).OnClick(func() {
+			if st.OnParallelize != nil {
+				st.OnParallelize(ids)
+			}
+		})
+		m.Item("Simplify parents").Disabled(hasRoot || hasImm || st.OnSimplifyParents == nil).OnClick(func() {
+			if st.OnSimplifyParents != nil {
+				st.OnSimplifyParents(ids)
+			}
+		})
+		m.Item("Squash into parent").Disabled(isRoot || row.Immutable || !hasParent || st.OnSquashIntoParent == nil).OnClick(func() {
+			if st.OnSquashIntoParent != nil {
+				st.OnSquashIntoParent(row)
+			}
+		})
+		m.Item("Rebase…").Disabled(hasRoot || hasImm || st.OnOpenRebase == nil).OnClick(func() {
+			if st.OnOpenRebase != nil {
+				st.OnOpenRebase(ids)
+			}
+		})
 	})
 
 	ui.Row().Style(
@@ -439,4 +566,66 @@ func jumpToWorkingCopy(st *State) {
 			return
 		}
 	}
+}
+
+func selectedItem(st *State) (LogItem, bool) {
+	if st == nil || st.Items == nil || st.SelectedCommitID == nil {
+		return LogItem{}, false
+	}
+	cur := st.SelectedCommitID.Peek()
+	if cur == "" {
+		return LogItem{}, false
+	}
+	for _, it := range st.Items.Peek() {
+		if it.Key() == cur {
+			return it, true
+		}
+	}
+	return LogItem{}, false
+}
+
+func selectedRows(st *State, fallback jj.LogRow) []jj.LogRow {
+	if st != nil && st.SelectedSet != nil && st.Items != nil &&
+		fallback.CommitID != "" &&
+		st.SelectedSet.PeekHas(fallback.CommitID) &&
+		st.SelectedSet.PeekLen() > 1 {
+		var rows []jj.LogRow
+		for _, it := range st.Items.Peek() {
+			if st.SelectedSet.PeekHas(it.Key()) {
+				rows = append(rows, it.Row)
+			}
+		}
+		if len(rows) > 0 {
+			return rows
+		}
+	}
+	return []jj.LogRow{fallback}
+}
+
+func rowCommitIDs(rows []jj.LogRow) []string {
+	ids := make([]string, 0, len(rows))
+	for _, r := range rows {
+		if r.CommitID != "" {
+			ids = append(ids, r.CommitID)
+		}
+	}
+	return ids
+}
+
+func anyRoot(rows []jj.LogRow) bool {
+	for _, r := range rows {
+		if r.IsRoot() {
+			return true
+		}
+	}
+	return false
+}
+
+func anyImmutable(rows []jj.LogRow) bool {
+	for _, r := range rows {
+		if r.Immutable || r.IsRoot() {
+			return true
+		}
+	}
+	return false
 }

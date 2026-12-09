@@ -364,8 +364,8 @@ func TestWorkspace_FreshRepoAndRootContextMenu(t *testing.T) {
 	if err := tt.RightClick("root"); err != nil {
 		t.Fatalf("right-click root row: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Abandon revision (M2)"); err == nil {
-		t.Fatalf("expected Abandon revision (M2) on root() to be disabled, but ChooseMenuItem succeeded")
+	if err := tt.ChooseMenuItem("Abandon"); err == nil {
+		t.Fatalf("expected Abandon on root() to be disabled, but ChooseMenuItem succeeded")
 	}
 	if err := tt.RightClick("root"); err != nil {
 		t.Fatalf("re-open right-click menu on root row: %v", err)
