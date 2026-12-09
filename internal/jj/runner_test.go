@@ -627,7 +627,7 @@ func TestRunner_RealJJ(t *testing.T) {
 		t.Skipf("git binary not found on PATH: %v", err)
 	}
 
-	tmp := canonicalTestPath(t, t.TempDir())
+	tmp := shortTempDir(t)
 	homeDir := filepath.Join(tmp, "home")
 	xdgDir := filepath.Join(tmp, "xdg")
 	cfgFile := filepath.Join(tmp, "jj-config.toml")

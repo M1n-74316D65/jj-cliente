@@ -324,14 +324,28 @@ func canonicalOrClean(p string) string {
 	if strings.TrimSpace(p) == "" {
 		return ""
 	}
+	p = stripWindowsVerbatimPrefix(p)
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return filepath.Clean(p)
 	}
 	if eval, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(eval)
+		return filepath.Clean(stripWindowsVerbatimPrefix(eval))
 	}
-	return filepath.Clean(abs)
+	return filepath.Clean(stripWindowsVerbatimPrefix(abs))
+}
+
+func stripWindowsVerbatimPrefix(p string) string {
+	if runtime.GOOS != "windows" {
+		return p
+	}
+	if strings.HasPrefix(p, `\\?\UNC\`) {
+		return `\\` + strings.TrimPrefix(p, `\\?\UNC\`)
+	}
+	if len(p) >= 6 && strings.HasPrefix(p, `\\?\`) && p[5] == ':' {
+		return p[4:]
+	}
+	return p
 }
 
 func dedupePathKey(p string) string {

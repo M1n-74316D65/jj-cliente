@@ -89,11 +89,12 @@ func TestDiffDump_RelativeArgsSymlinksExecBinary(t *testing.T) {
 			t.Fatalf("symlink left ext-link: %v", err)
 		}
 	}
+	danglingTarget := filepath.FromSlash("/nonexistent/dangling/target")
 	if symlinksSupported {
 		if err := os.Symlink(outsideSubDir, filepath.Join(rightDir, "ext-link")); err != nil {
 			t.Fatalf("symlink right ext-link: %v", err)
 		}
-		if err := os.Symlink("/nonexistent/dangling/target", filepath.Join(rightDir, "dangling-link")); err != nil {
+		if err := os.Symlink(danglingTarget, filepath.Join(rightDir, "dangling-link")); err != nil {
 			t.Fatalf("symlink right dangling-link: %v", err)
 		}
 	}
@@ -193,7 +194,7 @@ func TestDiffDump_RelativeArgsSymlinksExecBinary(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing dangling-link entry")
 		}
-		if !dangEntry.IsSymlink || dangEntry.LeftMode != 0 || dangEntry.RightMode&os.ModeSymlink == 0 || dangEntry.RightLink != "/nonexistent/dangling/target" {
+		if !dangEntry.IsSymlink || dangEntry.LeftMode != 0 || dangEntry.RightMode&os.ModeSymlink == 0 || dangEntry.RightLink != danglingTarget {
 			t.Fatalf("unexpected dangling-link entry: %#v", dangEntry)
 		}
 	}

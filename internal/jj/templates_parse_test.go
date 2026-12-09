@@ -34,7 +34,7 @@ func TestTemplates_LiveAgainstJJ048(t *testing.T) {
 		t.Fatalf("CheckBinaryVersion failed: %v", err)
 	}
 
-	tmp := canonicalTestPath(t, t.TempDir())
+	tmp := shortTempDir(t)
 	homeDir := filepath.Join(tmp, "home")
 	xdgDir := filepath.Join(tmp, "xdg")
 	cfgFile := filepath.Join(tmp, "jj-config.toml")
@@ -489,7 +489,7 @@ func TestTemplates_DeletedLocalTrackedBookmarkAheadCountNil(t *testing.T) {
 		t.Fatalf("CheckBinaryVersion failed: %v", err)
 	}
 
-	tmp := canonicalTestPath(t, t.TempDir())
+	tmp := shortTempDir(t)
 	homeDir := filepath.Join(tmp, "home")
 	xdgDir := filepath.Join(tmp, "xdg")
 	cfgFile := filepath.Join(tmp, "jj-config.toml")

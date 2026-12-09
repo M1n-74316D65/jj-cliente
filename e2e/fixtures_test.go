@@ -66,6 +66,20 @@ func canonicalTestPath(t *testing.T, p string) string {
 	return filepath.Clean(eval)
 }
 
+// shortTempDir creates a short temporary directory instead of t.TempDir() so
+// nested jj paths with 128-character hex IDs stay well under Windows MAX_PATH (260).
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "jj*")
+	if err != nil {
+		t.Fatalf("os.MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.RemoveAll(dir)
+	})
+	return canonicalTestPath(t, dir)
+}
+
 func mustMkdirAll(t *testing.T, dir string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {

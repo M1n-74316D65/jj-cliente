@@ -582,20 +582,25 @@ func TestScanRepoTrust_RealJJ(t *testing.T) {
 		t.Skipf("jj binary not found on PATH: %v", err)
 	}
 
-	tmp := canonicalTestPath(t, t.TempDir())
+	tmp := shortTempDir(t)
 	homeDir := filepath.Join(tmp, "home")
 	xdgDir := filepath.Join(tmp, "xdg")
+	localAppData := filepath.Join(tmp, "localappdata")
 	emptyCfg := filepath.Join(tmp, "empty.toml")
 	mustMkdirAll(t, homeDir)
 	mustMkdirAll(t, xdgDir)
+	mustMkdirAll(t, localAppData)
 	mustWriteFile(t, emptyCfg, "")
 
 	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
 	t.Setenv("XDG_CONFIG_HOME", xdgDir)
+	t.Setenv("APPDATA", xdgDir)
+	t.Setenv("LOCALAPPDATA", localAppData)
 	t.Setenv("JJ_CONFIG", emptyCfg)
 
 	repoRoot := filepath.Join(tmp, "repo")
-	runJJ := func(dir string, args ...string) {
+	runJJ := func(dir string, args ...string) string {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
 		cmd := exec.CommandContext(t.Context(), jjBin, args...)
@@ -605,10 +610,46 @@ func TestScanRepoTrust_RealJJ(t *testing.T) {
 		if err := cmd.Run(); err != nil {
 			t.Fatalf("jj %v failed: %v\nstdout: %s\nstderr: %s", args, err, stdout.String(), stderr.String())
 		}
+		return stdout.String()
+	}
+
+	// Discover the user config root that jj actually uses on this OS.
+	// On Unix jj respects XDG_CONFIG_HOME; on Windows jj resolves RoamingAppData via Win32 Known Folders.
+	discoverUserConfigRoot := func() string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		cmd := exec.CommandContext(t.Context(), jjBin, "config", "path", "--user")
+		cmd.Dir = tmp
+		var filteredEnv []string
+		for _, kv := range os.Environ() {
+			if k, _, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "JJ_CONFIG") {
+				continue
+			}
+			filteredEnv = append(filteredEnv, kv)
+		}
+		cmd.Env = filteredEnv
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("jj config path --user failed: %v\nstdout: %s\nstderr: %s", err, stdout.String(), stderr.String())
+		}
+		for _, line := range strings.Split(stdout.String(), "\n") {
+			p := strings.TrimSpace(line)
+			if p == "" {
+				continue
+			}
+			dir := filepath.Dir(p)
+			if strings.EqualFold(filepath.Base(dir), "conf.d") {
+				return filepath.Dir(dir)
+			}
+			return dir
+		}
+		t.Fatalf("jj config path --user returned empty output")
+		return ""
 	}
 
 	runJJ(tmp, "git", "init", "--colocate", repoRoot)
-	userConfigRoot := filepath.Join(xdgDir, "jj")
+	userConfigRoot := discoverUserConfigRoot()
 
 	ws, err := jj.ResolveWorkspace(repoRoot)
 	if err != nil {
@@ -622,14 +663,21 @@ func TestScanRepoTrust_RealJJ(t *testing.T) {
 		t.Fatalf("expected benign real jj repo to pass trust check, got: %#v", repClean.Findings)
 	}
 
-	// Set a repo-scoped --scope=[{...}] unsafe override and verify both real jj and ScanRepoTrust recognize it.
+	// Set a repo-scoped unsafe override and verify both real jj and ScanRepoTrust recognize it.
 	runJJ(repoRoot, "config", "set", "--repo", "ui.editor", "/tmp/custom-editor")
+	repoCfgPath := strings.TrimSpace(runJJ(repoRoot, "config", "path", "--repo"))
+	if repoCfgPath != "" {
+		repoCfgDir := filepath.Dir(repoCfgPath)
+		t.Cleanup(func() {
+			_ = os.RemoveAll(repoCfgDir)
+		})
+	}
 	repDirty, err := jj.ScanRepoTrust(ws, userConfigRoot)
 	if err != nil {
 		t.Fatalf("ScanRepoTrust (after jj config set --repo): %v", err)
 	}
 	if !repDirty.RequiresPrompt() {
-		t.Fatal("expected ScanRepoTrust to flag repo-scoped ui.editor under userConfigRoot/repos/<hash>/config.toml")
+		t.Fatalf("expected ScanRepoTrust to flag repo-scoped ui.editor under %s/repos/<hash>/config.toml (jj config path --repo = %q)", userConfigRoot, repoCfgPath)
 	}
 	found := false
 	for _, f := range repDirty.Findings {
@@ -675,10 +723,19 @@ func TestScanRepoTrust_RealJJ(t *testing.T) {
 
 	// Trigger real jj migration of .jj/workspace-config.toml -> workspaces/<hash>/{config.toml,metadata.binpb} + .jj/workspace-config-id
 	runJJ(repoRoot, "--ignore-working-copy", "log")
+	wsCfgIDPath := filepath.Join(repoRoot, ".jj", "workspace-config-id")
+	if wsCfgIDBytes, err := os.ReadFile(wsCfgIDPath); err == nil {
+		if id := strings.TrimSpace(string(wsCfgIDBytes)); id != "" {
+			wsCfgDir := filepath.Join(userConfigRoot, "workspaces", id)
+			t.Cleanup(func() {
+				_ = os.RemoveAll(wsCfgDir)
+			})
+		}
+	}
 	if err := os.Remove(wsCfgToml); err != nil {
 		t.Fatalf("remove migrated workspace-config.toml: %v", err)
 	}
-	if err := os.Remove(filepath.Join(repoRoot, ".jj", "workspace-config-id")); err != nil {
+	if err := os.Remove(wsCfgIDPath); err != nil {
 		t.Fatalf("remove workspace-config-id: %v", err)
 	}
 	repMetaFallback, err := jj.ScanRepoTrust(ws, userConfigRoot)

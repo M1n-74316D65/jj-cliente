@@ -26,7 +26,7 @@ func TestE2E_M0Foundations(t *testing.T) {
 		t.Fatalf("jj version %s below minimum %s", ver, jj.MinVersion)
 	}
 
-	tmp := canonicalTestPath(t, t.TempDir())
+	tmp := shortTempDir(t)
 	_, xdgDir, _ := setupIsolatedJJEnv(t, tmp)
 	userCfgRoot := filepath.Join(xdgDir, "jj")
 
@@ -301,7 +301,7 @@ func TestE2E_SplitAndDiffDump(t *testing.T) {
 		t.Fatalf("CheckBinaryVersion: %v", err)
 	}
 
-	tmp := canonicalTestPath(t, t.TempDir())
+	tmp := shortTempDir(t)
 	setupIsolatedJJEnv(t, tmp)
 
 	binDir := filepath.Join(tmp, "bin")
@@ -537,7 +537,7 @@ func TestE2E_WindowsBridgeAndQuoting(t *testing.T) {
 	}
 
 	jjBin, gitBin := requireJJAndGit(t)
-	tmp := canonicalTestPath(t, t.TempDir())
+	tmp := shortTempDir(t)
 	setupIsolatedJJEnv(t, tmp)
 
 	spacedBinDir := filepath.Join(tmp, "Program Files (Test)", "bin with spaces")
