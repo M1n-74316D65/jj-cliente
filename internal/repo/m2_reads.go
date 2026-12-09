@@ -107,3 +107,38 @@ func (s *Service) ListBookmarks(onResult func(bookmarks []jj.BookmarkRef, err er
 		}
 	}()
 }
+
+// CountRevset asynchronously counts matching revisions for revset via
+// `jj log --no-graph -r <revset> -T 'commit_id ++ "\n"'`.
+func (s *Service) CountRevset(revset string, onResult func(count int, err error)) {
+	if s.closed.Load() || s.runner == nil || strings.TrimSpace(revset) == "" {
+		return
+	}
+	args := s.applyAtOp([]string{
+		"log",
+		"--no-graph",
+		"-r", revset,
+		"-T", `commit_id ++ "\n"`,
+	})
+	go func() {
+		res, err := s.runner.Read(s.ctx, args...)
+		if s.ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			if onResult != nil {
+				onResult(0, err)
+			}
+			return
+		}
+		count := 0
+		for _, line := range bytes.Split(res.Stdout, []byte("\n")) {
+			if len(bytes.TrimSpace(line)) > 0 {
+				count++
+			}
+		}
+		if onResult != nil {
+			onResult(count, nil)
+		}
+	}()
+}

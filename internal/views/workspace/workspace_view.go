@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -27,6 +28,7 @@ import (
 	diffview "github.com/M1n-74316D65/jj-cliente/internal/views/diff"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/divergence"
 	logview "github.com/M1n-74316D65/jj-cliente/internal/views/log"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/rebase"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/toast"
 )
 
@@ -86,6 +88,7 @@ type Model struct {
 	BookmarksState  *bookmarks.State
 	DescribeState   *describe.State
 	DivergenceState *divergence.State
+	RebaseState     *rebase.State
 	DiffState       *diffview.State
 
 	OnOpenRepoDialog func()
@@ -98,6 +101,7 @@ type Model struct {
 	pendingWCSelect  bool
 	divOpenSeq       uint64
 	bmSeq            uint64
+	rebasePreviewSeq atomic.Uint64
 
 	immEditDialogOpen   *ui.Signal[bool]
 	immEditDialogMsg    *ui.Signal[string]
@@ -209,6 +213,9 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 	m.DivergenceState.OnAbandonCopy = func(commitID string) {
 		m.executeAbandon([]string{commitID})
 	}
+	m.RebaseState = rebase.NewState()
+	m.RebaseState.OnRequestPreview = m.requestRebasePreview
+	m.RebaseState.OnConfirm = m.ExecuteRebase
 	m.BookmarksState = bookmarks.NewState(m.SelectedCommitID, m.ShowGitRemote)
 	m.BookmarksState.OnCreate = func(name, rev string) {
 		m.CreateBookmark(name, rev)
@@ -303,6 +310,9 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		},
 		OnSquashIntoParent: func(row jj.LogRow) {
 			m.SquashIntoParent(row)
+		},
+		OnOpenRebase: func(commitIDs []string) {
+			m.OpenRebase(commitIDs)
 		},
 		OnResolveDivergence: func(changeID, commitID string) {
 			m.OpenDivergence(changeID, commitID)
@@ -549,6 +559,7 @@ func (m *Model) View() {
 
 	toast.View(m.Toasts)
 	divergence.View(m.DivergenceState)
+	rebase.View(m.RebaseState)
 	command.Palette(m.Palette, m.paletteItems, m.runCommand)
 	ui.AlertDialog(m.immEditDialogOpen, "Revision is immutable", m.immEditDialogMsg,
 		ui.AlertButton{Label: "Cancel"},
@@ -1094,6 +1105,119 @@ func (m *Model) SquashIntoParent(row jj.LogRow) {
 	})
 }
 
+// OpenRebase populates destination candidates and opens the Rebase modal for commitIDs.
+func (m *Model) OpenRebase(commitIDs []string) {
+	if m.svc == nil || m.RebaseState == nil || len(commitIDs) == 0 {
+		return
+	}
+	selected := make(map[string]bool, len(commitIDs))
+	for _, id := range commitIDs {
+		selected[id] = true
+	}
+	var candidates []rebase.Candidate
+	for _, row := range m.RawRows.Peek() {
+		if row.IsRoot() || selected[row.CommitID] {
+			continue
+		}
+		shortID := row.ChangeShort.Prefix + row.ChangeShort.Rest
+		if shortID == "" {
+			shortID = row.CommitID
+			if len(shortID) > 8 {
+				shortID = shortID[:8]
+			}
+		}
+		candidates = append(candidates, rebase.Candidate{
+			CommitID: row.CommitID,
+			ShortID:  shortID,
+			Subject:  row.Subject,
+		})
+		if len(candidates) >= 10 {
+			break
+		}
+	}
+	m.RebaseState.ResetForOpen(commitIDs, candidates, "")
+	m.requestRebasePreview(jj.RebaseRevision, commitIDs)
+}
+
+func (m *Model) requestRebasePreview(mode jj.RebaseMode, sources []string) {
+	if m.svc == nil || m.RebaseState == nil || len(sources) == 0 {
+		return
+	}
+	seq := m.rebasePreviewSeq.Add(1)
+	union := strings.Join(sources, " | ")
+	if len(sources) > 1 {
+		union = "(" + union + ")"
+	}
+
+	var primaryRevset, fallbackRevset string
+	switch mode {
+	case jj.RebaseSource:
+		primaryRevset = "(" + union + ")::"
+	case jj.RebaseBranch:
+		primaryRevset = "roots(immutable_heads()..(" + union + "))::"
+		fallbackRevset = "(" + union + ")::"
+	default:
+		primaryRevset = union
+	}
+
+	m.RebaseState.PreviewLoading.Set(true)
+	m.RebaseState.PreviewErr.Set("")
+
+	m.svc.CountRevset(primaryRevset, func(count int, err error) {
+		if err != nil && fallbackRevset != "" {
+			m.svc.CountRevset(fallbackRevset, func(fbCount int, fbErr error) {
+				m.dispatch(func() {
+					if m.rebasePreviewSeq.Load() != seq {
+						return
+					}
+					m.RebaseState.PreviewLoading.Set(false)
+					if fbErr != nil {
+						m.RebaseState.PreviewErr.Set(fbErr.Error())
+						return
+					}
+					m.RebaseState.PreviewErr.Set("")
+					m.RebaseState.PreviewCount.Set(fbCount)
+				})
+			})
+			return
+		}
+		m.dispatch(func() {
+			if m.rebasePreviewSeq.Load() != seq {
+				return
+			}
+			m.RebaseState.PreviewLoading.Set(false)
+			if err != nil {
+				m.RebaseState.PreviewErr.Set(err.Error())
+				return
+			}
+			m.RebaseState.PreviewErr.Set("")
+			m.RebaseState.PreviewCount.Set(count)
+		})
+	})
+}
+
+// ExecuteRebase runs `jj rebase` for the configured mode, sources, and destination.
+func (m *Model) ExecuteRebase(mode jj.RebaseMode, sources []string, destKind int, destRev string, skipEmptied bool) {
+	destRev = strings.TrimSpace(destRev)
+	if m.svc == nil || len(sources) == 0 || destRev == "" {
+		return
+	}
+	var onto, after, before []string
+	switch destKind {
+	case rebase.DestAfter:
+		after = []string{destRev}
+	case rebase.DestBefore:
+		before = []string{destRev}
+	default:
+		onto = []string{destRev}
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Rebase",
+		Args:     jj.RebaseArgs(mode, sources, onto, after, before, skipEmptied),
+		Undoable: true,
+	}, nil)
+}
+
 // OpenDivergence loads all copies of changeID and opens the divergence triage modal.
 func (m *Model) OpenDivergence(changeID, preferredCommitID string) {
 	if m.svc == nil || m.DivergenceState == nil || changeID == "" {
@@ -1484,6 +1608,7 @@ func (m *Model) paletteItems() []command.Item {
 		{ID: "copy-change", Title: "Copy Selected Change ID", Keywords: "clipboard change id", Disabled: !hasSel},
 		{ID: "copy-commit", Title: "Copy Selected Commit ID", Keywords: "clipboard commit sha id", Disabled: !hasSel},
 		{ID: "compare-wc", Title: "Compare Selected Revision with @", Keywords: "diff interdiff compare", Disabled: !hasSel || isWC},
+		{ID: "rebase", Title: "Rebase Selected Revision(s)…", Keywords: "rebase move onto after before", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable},
 		{ID: "open-repo", Title: "Open Repository…", Keywords: "workspace switch window", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyO}, Disabled: m.OnOpenRepoDialog == nil},
 	}
 
@@ -1548,6 +1673,23 @@ func (m *Model) runCommand(id string) {
 	case "compare-wc":
 		if b := m.Revision.Peek(); b != nil {
 			m.CompareWithWorkingCopy(b.Details.CommitID)
+		}
+	case "rebase":
+		var ids []string
+		if m.SelectedSet.PeekLen() > 1 {
+			for _, it := range m.RawRows.Peek() {
+				if m.SelectedSet.PeekHas(it.CommitID) && !it.IsRoot() && !it.Immutable {
+					ids = append(ids, it.CommitID)
+				}
+			}
+		}
+		if len(ids) == 0 {
+			if sel := m.SelectedCommitID.Peek(); sel != "" {
+				ids = []string{sel}
+			}
+		}
+		if len(ids) > 0 {
+			m.OpenRebase(ids)
 		}
 	case "open-repo":
 		if m.OnOpenRepoDialog != nil {
