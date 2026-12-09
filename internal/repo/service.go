@@ -374,7 +374,7 @@ func (s *Service) LoadRevision(
 			}
 		}
 
-		bundle, err := loadRevisionUncached(revCtx, s.runner, s.opts.Version, commitID)
+		bundle, err := loadRevisionUncached(revCtx, s.runner, s.opts.Version, commitID, s.LoadMergeFullDiff)
 		if revCtx.Err() != nil || s.revGen.Load() != gen {
 			return
 		}

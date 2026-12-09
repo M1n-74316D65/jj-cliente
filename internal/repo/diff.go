@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 )
 
@@ -72,6 +74,7 @@ func loadRevisionUncached(
 	runner jj.Runner,
 	ver jj.Version,
 	commitID string,
+	loadMerge func(ctx context.Context, commitID string) ([]bridge.DiffEntry, error),
 ) (RevisionBundle, error) {
 	detRes, err := runner.Read(ctx, jj.DetailsArgs(commitID, jj.DetailsTemplate(ver))...)
 	if err != nil {
@@ -102,7 +105,17 @@ func loadRevisionUncached(
 	}
 
 	isMerge := len(details.Parents) > 1
-	fileDiffs := assembleFileDiffs(ctx, runner, details, diffFiles, patches, isMerge)
+	var mergeEntries map[string]bridge.DiffEntry
+	if isMerge && loadMerge != nil {
+		if entries, merr := loadMerge(ctx, commitID); merr == nil && len(entries) > 0 {
+			mergeEntries = make(map[string]bridge.DiffEntry, len(entries)*2)
+			for _, e := range entries {
+				mergeEntries[e.Path] = e
+				mergeEntries[filepath.ToSlash(e.Path)] = e
+			}
+		}
+	}
+	fileDiffs := assembleFileDiffs(ctx, runner, details, diffFiles, patches, isMerge, mergeEntries)
 	return RevisionBundle{
 		Details:  details,
 		Files:    fileDiffs,
@@ -151,6 +164,7 @@ func assembleFileDiffs(
 	diffFiles []jj.DiffFile,
 	patches []editor.FilePatch,
 	isMerge bool,
+	mergeEntries map[string]bridge.DiffEntry,
 ) []FileDiff {
 	used := make([]bool, len(patches))
 	matchPatch := func(df jj.DiffFile) *editor.FilePatch {
@@ -180,7 +194,7 @@ func assembleFileDiffs(
 	out := make([]FileDiff, 0, len(diffFiles))
 	for _, df := range diffFiles {
 		p := matchPatch(df)
-		fd := classifyDiffFile(ctx, runner, details, df, p, isMerge)
+		fd := classifyDiffFile(ctx, runner, details, df, p, isMerge, mergeEntries)
 		out = append(out, fd)
 	}
 	for i := range patches {
@@ -211,6 +225,7 @@ func classifyDiffFile(
 	df jj.DiffFile,
 	patch *editor.FilePatch,
 	isMerge bool,
+	mergeEntries map[string]bridge.DiffEntry,
 ) FileDiff {
 	fd := FileDiff{
 		Meta:  df,
@@ -237,7 +252,31 @@ func classifyDiffFile(
 	}
 
 	if isMerge || len(details.Parents) != 1 {
-		return classifyPatchOnly(df, patch)
+		if len(mergeEntries) == 0 {
+			return classifyPatchOnly(df, patch)
+		}
+		entry, ok := mergeEntries[df.Path]
+		if !ok {
+			entry, ok = mergeEntries[filepath.ToSlash(df.Path)]
+		}
+		if !ok {
+			return classifyPatchOnly(df, patch)
+		}
+		if df.Status == "renamed" && len(entry.LeftData) == 0 && !entry.IsSymlink && df.SourcePath != "" {
+			if srcEntry, hasSrc := mergeEntries[df.SourcePath]; hasSrc {
+				entry.LeftData = srcEntry.LeftData
+			} else if srcEntry, hasSrc := mergeEntries[filepath.ToSlash(df.SourcePath)]; hasSrc {
+				entry.LeftData = srcEntry.LeftData
+			}
+		}
+		if entry.IsSymlink {
+			fd.Kind = DiffKindSymlink
+			fd.SymlinkOld = entry.LeftLink
+			fd.SymlinkNew = entry.RightLink
+			fd.Reason = "Symbolic link (not dereferenced)"
+			return fd
+		}
+		return classifyFullBytes(fd, df, patch, entry.LeftData, entry.RightData)
 	}
 
 	// Single-parent revision: fetch full old/new contents safely gated on diff.files().status.
@@ -278,6 +317,10 @@ func classifyDiffFile(
 		return classifyPatchOnly(df, patch)
 	}
 
+	return classifyFullBytes(fd, df, patch, oldBytes, newBytes)
+}
+
+func classifyFullBytes(fd FileDiff, df jj.DiffFile, patch *editor.FilePatch, oldBytes, newBytes []byte) FileDiff {
 	fd.OldBytes = len(oldBytes)
 	fd.NewBytes = len(newBytes)
 

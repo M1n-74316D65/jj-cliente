@@ -65,7 +65,18 @@ func View(st *State) {
 					}
 					suffix := ""
 					if b.IsMerge {
-						suffix = " · merge patch"
+						patchOnly := false
+						for _, f := range b.Files {
+							if f.Kind == repo.DiffKindPatchOnly {
+								patchOnly = true
+								break
+							}
+						}
+						if patchOnly {
+							suffix = " · merge patch"
+						} else {
+							suffix = " · merge"
+						}
 					}
 					return fmt.Sprintf("Files (%d)%s", len(b.Files), suffix)
 				}).Style(theme.SectionHdr)

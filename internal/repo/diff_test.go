@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
 	"github.com/M1n-74316D65/jj-cliente/internal/fakejj"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
@@ -270,4 +273,94 @@ func TestService_LoadRevision_MergeFallbackAndCompare(t *testing.T) {
 	}
 
 	_ = bytes.Buffer{}
+}
+
+func TestService_LoadRevision_MergeFullDiffViaDiffDump(t *testing.T) {
+	mergeID := "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"
+	leftText := strings.Join([]string{
+		"line 01 header",
+		"line 02",
+		"line 03",
+		"line 04",
+		"line 05",
+		"line 06 branch base",
+		"line 07",
+		"line 08",
+		"line 09",
+		"line 10 footer",
+	}, "\n") + "\n"
+	rightText := strings.Join([]string{
+		"line 01 header",
+		"line 02",
+		"line 03",
+		"line 04",
+		"line 05",
+		"line 06 resolved A+B",
+		"line 07",
+		"line 08",
+		"line 09",
+		"line 10 footer",
+	}, "\n") + "\n"
+
+	leftDir := t.TempDir()
+	rightDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(leftDir, "m.txt"), []byte(leftText), 0o644); err != nil {
+		t.Fatalf("write left: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(rightDir, "m.txt"), []byte(rightText), 0o644); err != nil {
+		t.Fatalf("write right: %v", err)
+	}
+	var dumpBuf bytes.Buffer
+	if err := bridge.RunDiffDump(leftDir, rightDir, &dumpBuf); err != nil {
+		t.Fatalf("RunDiffDump: %v", err)
+	}
+
+	fk := &fakejj.Runner{
+		OnRead: func(_ context.Context, args ...string) (jj.Result, error) {
+			switch {
+			case slices.Contains(args, "--tool") && slices.Contains(args, "jj-cliente"):
+				return jj.Result{Stdout: dumpBuf.Bytes()}, nil
+			case args[0] == "log" && strings.Contains(args[len(args)-1], `\"description\":`):
+				return jj.Result{Stdout: []byte(fmt.Sprintf(`{"commit_id":%q,"change_id":"knnn","parents":["p1","p2"],"subject":"merge full","description":"merge full"}`+"\n", mergeID))}, nil
+			case args[0] == "log" && strings.Contains(args[len(args)-1], `diff.files()`):
+				return jj.Result{Stdout: []byte(`{"path":"m.txt","status":"modified","source_path":"m.txt","conflict":false,"conflict_side_count":1,"file_type":"file","executable":false}` + "\n")}, nil
+			case args[0] == "diff" && args[1] == "--git":
+				return jj.Result{Stdout: []byte("diff --git a/m.txt b/m.txt\n--- a/m.txt\n+++ b/m.txt\n@@ -4,5 +4,5 @@\n line 04\n line 05\n-line 06 branch base\n+line 06 resolved A+B\n line 07\n line 08\n")}, nil
+			}
+			return jj.Result{}, fmt.Errorf("unexpected Read(%v)", args)
+		},
+	}
+
+	svc := repo.NewService(repo.ServiceOptions{
+		Version:    jj.Version{Major: 0, Minor: 48, Patch: 0},
+		Runner:     fk,
+		ToolBinary: "/fake/jj-cliente",
+	})
+	defer svc.Close()
+
+	done := make(chan struct {
+		b   repo.RevisionBundle
+		err error
+	}, 1)
+	svc.LoadRevision(mergeID, func(_ uint64, b repo.RevisionBundle, err error) {
+		done <- struct {
+			b   repo.RevisionBundle
+			err error
+		}{b, err}
+	})
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("LoadRevision(merge) failed: %v", res.err)
+	}
+	b := res.b
+	if !b.IsMerge || len(b.Files) != 1 {
+		t.Fatalf("unexpected merge bundle metadata: %+v", b)
+	}
+	f := b.Files[0]
+	if f.Kind != repo.DiffKindFullText {
+		t.Fatalf("expected DiffKindFullText for merge file, got %v (reason=%q)", f.Kind, f.Reason)
+	}
+	if f.OldText != leftText || f.NewText != rightText {
+		t.Fatalf("merge full text mismatch:\ngot old=%q want=%q\ngot new=%q want=%q", f.OldText, leftText, f.NewText, rightText)
+	}
 }

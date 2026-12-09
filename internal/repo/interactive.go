@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -10,6 +11,28 @@ import (
 
 	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
 )
+
+// LoadMergeFullDiff runs `jj diff --tool jj-cliente -r <commitID>` using the
+// non-interactive diff-dump mode (without starting the socket bridge) and
+// decodes full left/right file pairs for merge commits.
+func (s *Service) LoadMergeFullDiff(ctx context.Context, commitID string) ([]bridge.DiffEntry, error) {
+	commitID = strings.TrimSpace(commitID)
+	if s == nil || s.runner == nil || commitID == "" {
+		return nil, fmt.Errorf("repo: missing runner or commit id")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cfg := bridge.ToolConfig(s.toolBinary())
+	args := make([]string, 0, len(cfg)+4)
+	args = append(args, cfg...)
+	args = append(args, "diff", "--tool", "jj-cliente", "-r", commitID)
+	res, err := s.runner.Read(ctx, s.applyAtOp(args)...)
+	if err != nil {
+		return nil, err
+	}
+	return bridge.DecodeDiffDump(bytes.NewReader(res.Stdout))
+}
 
 func (s *Service) toolBinary() string {
 	if s == nil {
