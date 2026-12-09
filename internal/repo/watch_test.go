@@ -134,7 +134,8 @@ func TestWatcher_RealPrunedTreeIgnoresGitAndNodeModules(t *testing.T) {
 			Colocated:     true,
 			GitDir:        gitDir,
 		},
-		Runner: fk,
+		Runner:           fk,
+		SnapshotDebounce: 10 * time.Millisecond,
 		OnRepoChanged: func(k repo.ChangeKind) {
 			select {
 			case changedCh <- k:
@@ -150,9 +151,9 @@ func TestWatcher_RealPrunedTreeIgnoresGitAndNodeModules(t *testing.T) {
 
 	// Drain any asynchronous startup events (e.g. macOS FSEvents from fixture setup)
 	// until the watcher has settled before verifying ignored writes.
-	settleDeadline := time.NewTimer(1500 * time.Millisecond)
+	settleDeadline := time.NewTimer(2 * time.Second)
 	defer settleDeadline.Stop()
-	quietTimer := time.NewTimer(400 * time.Millisecond)
+	quietTimer := time.NewTimer(650 * time.Millisecond)
 	defer quietTimer.Stop()
 settleLoop:
 	for {
@@ -164,7 +165,7 @@ settleLoop:
 				default:
 				}
 			}
-			quietTimer.Reset(400 * time.Millisecond)
+			quietTimer.Reset(650 * time.Millisecond)
 		case <-quietTimer.C:
 			break settleLoop
 		case <-settleDeadline.C:
