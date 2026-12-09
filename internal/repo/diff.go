@@ -116,9 +116,13 @@ func compareRevisionsUncached(ctx context.Context, runner jj.Runner, fromRev, to
 	if err != nil {
 		return nil, err
 	}
-	patches, err := editor.ParsePatch(string(res.Stdout))
+	return parsePatchFileDiffs(string(res.Stdout), "parse range diff --git")
+}
+
+func parsePatchFileDiffs(rawPatch, errLabel string) ([]FileDiff, error) {
+	patches, err := editor.ParsePatch(rawPatch)
 	if err != nil {
-		return nil, fmt.Errorf("parse range diff --git: %w", err)
+		return nil, fmt.Errorf("%s: %w", errLabel, err)
 	}
 	out := make([]FileDiff, 0, len(patches))
 	for i := range patches {

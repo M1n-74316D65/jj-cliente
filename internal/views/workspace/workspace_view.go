@@ -24,6 +24,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/views/describe"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/details"
 	diffview "github.com/M1n-74316D65/jj-cliente/internal/views/diff"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/divergence"
 	logview "github.com/M1n-74316D65/jj-cliente/internal/views/log"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/toast"
 )
@@ -79,9 +80,10 @@ type Model struct {
 	Toasts  *toast.State
 	Palette *command.State
 
-	LogState      *logview.State
-	DescribeState *describe.State
-	DiffState     *diffview.State
+	LogState        *logview.State
+	DescribeState   *describe.State
+	DivergenceState *divergence.State
+	DiffState       *diffview.State
 
 	OnOpenRepoDialog func()
 	OnCopyOverride   func(string)
@@ -91,6 +93,7 @@ type Model struct {
 	selectedChangeID string
 	staleCommitID    string
 	pendingWCSelect  bool
+	divOpenSeq       uint64
 
 	immEditDialogOpen   *ui.Signal[bool]
 	immEditDialogMsg    *ui.Signal[string]
@@ -173,6 +176,27 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 	m.DescribeState.OnCommit = func(msg string) {
 		m.CommitWorkingCopy(msg)
 	}
+	m.DivergenceState = divergence.NewState()
+	m.DivergenceState.OnSelectPair = func(fromRev, toRev string) {
+		if m.svc == nil {
+			return
+		}
+		seq := m.divOpenSeq
+		m.svc.LoadInterdiff(fromRev, toRev, func(files []repo.FileDiff, err error) {
+			m.dispatch(func() {
+				if m.divOpenSeq != seq {
+					return
+				}
+				m.DivergenceState.SetInterdiff(files, err)
+			})
+		})
+	}
+	m.DivergenceState.OnConverge = func(changeID string) {
+		m.ConvergeChange(changeID)
+	}
+	m.DivergenceState.OnAbandonCopy = func(commitID string) {
+		m.executeAbandon([]string{commitID})
+	}
 
 	m.LogState = &logview.State{
 		Items:            m.Rows,
@@ -237,6 +261,9 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		},
 		OnSquashIntoParent: func(row jj.LogRow) {
 			m.SquashIntoParent(row)
+		},
+		OnResolveDivergence: func(changeID, commitID string) {
+			m.OpenDivergence(changeID, commitID)
 		},
 	}
 
@@ -451,7 +478,7 @@ func (m *Model) View() {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 				details.View(m.Revision, m.LoadingRev, m.RevError, m.copyText, func(targetID string) {
 					m.SelectedCommitID.Set(targetID)
-				}, m.DescribeState)
+				}, m.DescribeState, m.OpenDivergence)
 				diffview.View(m.DiffState)
 			})
 		}).Limits(ui.SplitLimits{
@@ -472,6 +499,7 @@ func (m *Model) View() {
 	})
 
 	toast.View(m.Toasts)
+	divergence.View(m.DivergenceState)
 	command.Palette(m.Palette, m.paletteItems, m.runCommand)
 	ui.AlertDialog(m.immEditDialogOpen, "Revision is immutable", m.immEditDialogMsg,
 		ui.AlertButton{Label: "Cancel"},
@@ -1008,6 +1036,36 @@ func (m *Model) SquashIntoParent(row jj.LogRow) {
 			m.selectedChangeID = ""
 		}
 	})
+}
+
+// OpenDivergence loads all copies of changeID and opens the divergence triage modal.
+func (m *Model) OpenDivergence(changeID, preferredCommitID string) {
+	if m.svc == nil || m.DivergenceState == nil || changeID == "" {
+		return
+	}
+	m.divOpenSeq++
+	seq := m.divOpenSeq
+	m.DivergenceState.ResetForOpen(changeID, preferredCommitID)
+	m.svc.LoadDivergentCopies(changeID, func(copies []jj.CommitDetails, err error) {
+		m.dispatch(func() {
+			if m.divOpenSeq != seq {
+				return
+			}
+			m.DivergenceState.SetCopies(copies, err)
+		})
+	})
+}
+
+// ConvergeChange runs `jj converge -r change_id(<id>) --no-interactive`.
+func (m *Model) ConvergeChange(changeID string) {
+	if m.svc == nil || changeID == "" {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Converge",
+		Args:     jj.ConvergeArgs(changeID),
+		Undoable: true,
+	}, nil)
 }
 
 // Undo executes `jj undo` on the repository write queue and shows a Redo toast.

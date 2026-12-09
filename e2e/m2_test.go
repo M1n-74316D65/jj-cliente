@@ -229,3 +229,80 @@ func TestE2E_M2_RevisionMutations(t *testing.T) {
 		}
 	}
 }
+
+func TestE2E_M2_DivergenceConverge(t *testing.T) {
+	jjBin, _ := requireJJAndGit(t)
+	tmpRoot := shortTempDir(t)
+	setupIsolatedJJEnv(t, tmpRoot)
+
+	repoDir := filepath.Join(tmpRoot, "repo")
+	initColocatedJJ(t, jjBin, repoDir)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	runner := &jj.ExecRunner{Bin: jjBin, Repo: repoDir}
+	verOut, err := runner.Read(ctx, "--version")
+	if err != nil {
+		t.Fatalf("jj --version: %v", err)
+	}
+	ver, err := jj.ParseVersion(string(verOut.Stdout))
+	if err != nil {
+		t.Fatalf("ParseVersion: %v", err)
+	}
+
+	// Create base change, record divOp, then diverge: one side modifies file_a.txt
+	// while keeping the original description, and concurrent op changes description.
+	mustWriteFile(t, filepath.Join(repoDir, "file_a.txt"), "base\n")
+	if _, err := runner.Write(ctx, jj.NewArgs([]string{"@"}, nil, nil, "div-init", false)...); err != nil {
+		t.Fatalf("new div-init: %v", err)
+	}
+	divOp := strings.TrimSpace(runRawJJ(t, jjBin, repoDir, "op", "log", "--no-graph", "-n", "1", "-T", "id"))
+	divChange := strings.TrimSpace(runRawJJ(t, jjBin, repoDir, "log", "--no-graph", "-r", "@", "-T", "change_id"))
+
+	mustWriteFile(t, filepath.Join(repoDir, "file_a.txt"), "from-branch-a\n")
+	if _, err := runner.Write(ctx, "status"); err != nil {
+		t.Fatalf("snapshot copy A: %v", err)
+	}
+	runRawJJ(t, jjBin, repoDir, "--at-op", divOp, "describe", "-m", "div-converged-desc")
+	if _, err := runner.Write(ctx, "status"); err != nil {
+		t.Fatalf("resolve concurrent ops: %v", err)
+	}
+
+	// Verify 2 divergent copies exist and interdiff sees file_a.txt change.
+	logRes, err := runner.Read(ctx, jj.LogArgs("change_id("+divChange+")", 10, jj.ListTemplate(ver))...)
+	if err != nil {
+		t.Fatalf("log divergent copies: %v", err)
+	}
+	copies, err := jj.ParseLog(logRes.Stdout)
+	if err != nil {
+		t.Fatalf("ParseLog copies: %v", err)
+	}
+	if len(copies) != 2 || !copies[0].Divergent || !copies[1].Divergent {
+		t.Fatalf("expected 2 divergent copies for %s, got %+v", divChange, copies)
+	}
+
+	idRes, err := runner.Read(ctx, jj.InterdiffArgs(copies[0].CommitID, copies[1].CommitID)...)
+	if err != nil {
+		t.Fatalf("interdiff divergent copies: %v", err)
+	}
+	if !strings.Contains(string(idRes.Stdout), "from-branch-a") {
+		t.Fatalf("expected interdiff to contain from-branch-a, got:\n%s", string(idRes.Stdout))
+	}
+
+	// Converge via ConvergeArgs and verify only 1 non-divergent copy remains.
+	if _, err := runner.Write(ctx, jj.ConvergeArgs(divChange)...); err != nil {
+		t.Fatalf("converge %s: %v", divChange, err)
+	}
+	afterRes, err := runner.Read(ctx, jj.LogArgs("change_id("+divChange+")", 10, jj.ListTemplate(ver))...)
+	if err != nil {
+		t.Fatalf("log after converge: %v", err)
+	}
+	afterRows, err := jj.ParseLog(afterRes.Stdout)
+	if err != nil {
+		t.Fatalf("ParseLog after converge: %v", err)
+	}
+	if len(afterRows) != 1 || afterRows[0].Divergent {
+		t.Fatalf("expected 1 non-divergent commit after converge, got %+v", afterRows)
+	}
+}

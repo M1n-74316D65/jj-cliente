@@ -22,6 +22,7 @@ func View(
 	onCopy func(string),
 	onSelectCommit func(string),
 	descState *describe.State,
+	onResolveDivergence ...func(changeID, commitID string),
 ) {
 	ui.Column().Style(
 		s.Width(s.Fill),
@@ -93,6 +94,15 @@ func View(
 					ui.Text("root (immutable)").Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText))
 				} else if d.Immutable {
 					ui.Text("immutable").Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText))
+				}
+				if d.Divergent {
+					divEl := ui.Text("divergent").Style(theme.Pill(theme.BadgeDivergentBG, theme.BadgeDivergentText))
+					if len(onResolveDivergence) > 0 && onResolveDivergence[0] != nil {
+						cb := onResolveDivergence[0]
+						divEl.OnClick(func() {
+							cb(d.ChangeID, d.CommitID)
+						})
+					}
 				}
 			})
 

@@ -90,6 +90,7 @@ type State struct {
 	OnSimplifyParents   func(commitIDs []string)
 	OnSquashIntoParent  func(row jj.LogRow)
 	OnOpenRebase        func(commitIDs []string)
+	OnResolveDivergence func(changeID, commitID string)
 }
 
 // AccessibleRowLabel builds a screen-reader label describing change/commit ID,
@@ -413,6 +414,11 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 				st.OnOpenRebase(ids)
 			}
 		})
+		m.Item("Resolve divergence…").Disabled(!row.Divergent || st.OnResolveDivergence == nil).OnClick(func() {
+			if st.OnResolveDivergence != nil {
+				st.OnResolveDivergence(row.ChangeID, row.CommitID)
+			}
+		})
 	})
 
 	ui.Row().Style(
@@ -495,7 +501,12 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 				}
 
 				if row.Divergent {
-					ui.Text("divergent").Style(theme.Pill(theme.BadgeDivergentBG, theme.BadgeDivergentText), s.NoShrink(true))
+					divEl := ui.Text("divergent").Style(theme.Pill(theme.BadgeDivergentBG, theme.BadgeDivergentText), s.NoShrink(true))
+					if st.OnResolveDivergence != nil {
+						divEl.OnClick(func() {
+							st.OnResolveDivergence(row.ChangeID, row.CommitID)
+						})
+					}
 				}
 				if isRoot {
 					ui.Text("root").Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText), s.NoShrink(true))
