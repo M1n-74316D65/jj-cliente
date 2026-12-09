@@ -1186,3 +1186,123 @@ func TestE2E_M3_MergeEditorResolve(t *testing.T) {
 		}
 	})
 }
+
+func TestE2E_M3_TwoReposSimultaneousBridges(t *testing.T) {
+	clienteBin := buildClienteBin(t)
+	jjBin, gitBin := requireJJAndGit(t)
+	tmpRoot := shortTempDir(t)
+	_, _, _ = setupIsolatedJJEnv(t, tmpRoot)
+
+	ver, err := jj.CheckBinaryVersion(t.Context(), jjBin)
+	if err != nil {
+		t.Fatalf("CheckBinaryVersion: %v", err)
+	}
+
+	makeWindow := func(name, file, v0, v1 string) *m3UIHarness {
+		repoDir := filepath.Join(tmpRoot, name)
+		initColocatedJJ(t, jjBin, repoDir)
+		mustWriteFile(t, filepath.Join(repoDir, file), v0)
+		runRawJJ(t, jjBin, repoDir, "commit", "-m", "base "+name)
+		mustWriteFile(t, filepath.Join(repoDir, file), v1)
+		runRawJJ(t, jjBin, repoDir, "status")
+
+		layout, err := jj.ResolveWorkspace(repoDir)
+		if err != nil {
+			t.Fatalf("ResolveWorkspace(%s): %v", name, err)
+		}
+		runner := &jj.ExecRunner{
+			Bin:    jjBin,
+			Repo:   layout.WorkspaceRoot,
+			GitBin: gitBin,
+		}
+		svc := repo.NewService(repo.ServiceOptions{
+			Layout:     layout,
+			Version:    ver,
+			Runner:     runner,
+			ToolBinary: clienteBin,
+		})
+		prefs := app.NewAppPrefs(app.NewMemoryPrefsStore())
+		m := workspace.NewModel(svc, prefs, nil)
+		t.Cleanup(func() {
+			m.Close()
+			svc.Close()
+		})
+		tt := ui.NewTester(m.View, 1280, 900)
+		t.Cleanup(tt.Close)
+		waitLogReady(t, tt, m)
+		return &m3UIHarness{
+			jjBin:   jjBin,
+			repoDir: repoDir,
+			svc:     svc,
+			model:   m,
+			tt:      tt,
+		}
+	}
+
+	hA := makeWindow("repoA", "a.txt", "a0\n", "a1\n")
+	hB := makeWindow("repoB", "b.txt", "b0\n", "b1\n")
+
+	// 1. Open interactive diffedit in Repo A and leave it open.
+	prevA := writeOpCount(hA.model)
+	hA.model.DiffEditRevision(currentWCRow(t, hA.model))
+	waitUIE2E(t, hA.tt, "Repo A HunkPicker open", func() bool {
+		_, ok := hA.tt.Find("Include a.txt")
+		return hA.model.HunkPicker.Open.Peek() && ok
+	})
+
+	// 2. Simultaneously open & complete interactive diffedit in Repo B while Repo A is mid-session.
+	prevB := writeOpCount(hB.model)
+	hB.model.DiffEditRevision(currentWCRow(t, hB.model))
+	waitUIE2E(t, hB.tt, "Repo B HunkPicker open concurrently with Repo A", func() bool {
+		_, ok := hB.tt.Find("Include b.txt")
+		return hB.model.HunkPicker.Open.Peek() && ok
+	})
+	if !hA.model.HunkPicker.Open.Peek() {
+		t.Fatalf("Repo A HunkPicker closed unexpectedly when Repo B opened its bridge")
+	}
+
+	if err := hB.tt.Click("Include b.txt"); err != nil {
+		t.Fatalf("Repo B Click Include b.txt: %v", err)
+	}
+	if err := hB.tt.Click("Apply"); err != nil {
+		t.Fatalf("Repo B Click Apply: %v", err)
+	}
+	waitInteractiveWriteDone(t, hB.tt, hB.model, prevB)
+
+	gotB, err := os.ReadFile(filepath.Join(hB.repoDir, "b.txt"))
+	if err != nil || string(gotB) != "b0\n" {
+		t.Fatalf("Repo B b.txt = %q (err=%v), want %q", gotB, err, "b0\n")
+	}
+	// Repo A must still be open and unmodified until user Applies Repo A.
+	if !hA.model.HunkPicker.Open.Peek() {
+		t.Fatalf("Repo A HunkPicker did not stay open after Repo B finished")
+	}
+	gotAMid, err := os.ReadFile(filepath.Join(hA.repoDir, "a.txt"))
+	if err != nil || string(gotAMid) != "a1\n" {
+		t.Fatalf("Repo A a.txt modified prematurely while Repo B ran: %q (err=%v)", gotAMid, err)
+	}
+
+	// 3. Now complete Repo A's diffedit.
+	if err := hA.tt.Click("Include a.txt"); err != nil {
+		t.Fatalf("Repo A Click Include a.txt: %v", err)
+	}
+	if err := hA.tt.Click("Apply"); err != nil {
+		t.Fatalf("Repo A Click Apply: %v", err)
+	}
+	waitInteractiveWriteDone(t, hA.tt, hA.model, prevA)
+
+	gotA, err := os.ReadFile(filepath.Join(hA.repoDir, "a.txt"))
+	if err != nil || string(gotA) != "a0\n" {
+		t.Fatalf("Repo A a.txt = %q (err=%v), want %q", gotA, err, "a0\n")
+	}
+	gotBAfter, err := os.ReadFile(filepath.Join(hB.repoDir, "b.txt"))
+	if err != nil || string(gotBAfter) != "b0\n" {
+		t.Fatalf("Repo B b.txt changed after Repo A finished: %q (err=%v)", gotBAfter, err)
+	}
+	if u := hA.tt.Untracked(); len(u) != 0 {
+		t.Fatalf("Repo A untracked elements: %v", u)
+	}
+	if u := hB.tt.Untracked(); len(u) != 0 {
+		t.Fatalf("Repo B untracked elements: %v", u)
+	}
+}
