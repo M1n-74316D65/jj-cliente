@@ -97,6 +97,7 @@ type State struct {
 	OnDiffEdit           func(row jj.LogRow)
 	OnOpenRebase         func(commitIDs []string)
 	OnResolveDivergence  func(changeID, commitID string)
+	OnResolveConflicts   func(row jj.LogRow)
 
 	HoverTargetCommit *ui.Signal[string]
 	HoverZone         *ui.Signal[DropZone]
@@ -484,6 +485,11 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 		m.Item("Resolve divergence…").Disabled(!row.Divergent || st.OnResolveDivergence == nil).OnClick(func() {
 			if st.OnResolveDivergence != nil {
 				st.OnResolveDivergence(row.ChangeID, row.CommitID)
+			}
+		})
+		m.Item("Resolve conflicts…").Disabled(!row.Conflict || isRoot || row.Immutable || st.OnResolveConflicts == nil).OnClick(func() {
+			if st.OnResolveConflicts != nil {
+				st.OnResolveConflicts(row)
 			}
 		})
 	})

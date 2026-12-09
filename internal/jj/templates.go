@@ -78,6 +78,22 @@ func FilesTemplate(v Version) string {
 		`}) ++ "\n").join("")`
 }
 
+// ConflictedFilesTemplate returns the jj log template emitting per-file
+// metadata as NDJSON from `self.conflicted_files()` so unresolved merge or
+// rebased commits expose all conflicted entries even when diff.files() is empty.
+func ConflictedFilesTemplate(v Version) string {
+	_ = v
+	return `self.conflicted_files().map(|c| json({` +
+		`"path" => c.path(),` +
+		`"status" => "conflict",` +
+		`"source_path" => c.path(),` +
+		`"conflict" => c.conflict(),` +
+		`"conflict_side_count" => c.conflict_side_count(),` +
+		`"file_type" => c.file_type(),` +
+		`"executable" => c.executable()` +
+		`}) ++ "\n").join("")`
+}
+
 // BookmarkTemplate returns the `jj bookmark list` NDJSON template.
 func BookmarkTemplate(v Version) string {
 	_ = v

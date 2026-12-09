@@ -93,6 +93,22 @@ func loadRevisionUncached(
 	if err != nil {
 		return RevisionBundle{}, err
 	}
+	if details.Conflict {
+		if cfRes, cfErr := runner.Read(ctx, jj.FilesArgs(commitID, jj.ConflictedFilesTemplate(ver))...); cfErr == nil {
+			if cfFiles, perr := jj.ParseDiffFiles(cfRes.Stdout); perr == nil && len(cfFiles) > 0 {
+				seen := make(map[string]struct{}, len(diffFiles))
+				for _, df := range diffFiles {
+					seen[df.Path] = struct{}{}
+				}
+				for _, cf := range cfFiles {
+					if _, ok := seen[cf.Path]; !ok {
+						seen[cf.Path] = struct{}{}
+						diffFiles = append(diffFiles, cf)
+					}
+				}
+			}
+		}
+	}
 
 	diffRes, err := runner.Read(ctx, jj.DiffGitArgs(commitID)...)
 	if err != nil {
@@ -252,31 +268,35 @@ func classifyDiffFile(
 	}
 
 	if isMerge || len(details.Parents) != 1 {
-		if len(mergeEntries) == 0 {
-			return classifyPatchOnly(df, patch)
-		}
-		entry, ok := mergeEntries[df.Path]
-		if !ok {
-			entry, ok = mergeEntries[filepath.ToSlash(df.Path)]
-		}
-		if !ok {
-			return classifyPatchOnly(df, patch)
-		}
-		if df.Status == "renamed" && len(entry.LeftData) == 0 && !entry.IsSymlink && df.SourcePath != "" {
-			if srcEntry, hasSrc := mergeEntries[df.SourcePath]; hasSrc {
-				entry.LeftData = srcEntry.LeftData
-			} else if srcEntry, hasSrc := mergeEntries[filepath.ToSlash(df.SourcePath)]; hasSrc {
-				entry.LeftData = srcEntry.LeftData
+		if len(mergeEntries) > 0 {
+			entry, ok := mergeEntries[df.Path]
+			if !ok {
+				entry, ok = mergeEntries[filepath.ToSlash(df.Path)]
+			}
+			if ok {
+				if df.Status == "renamed" && len(entry.LeftData) == 0 && !entry.IsSymlink && df.SourcePath != "" {
+					if srcEntry, hasSrc := mergeEntries[df.SourcePath]; hasSrc {
+						entry.LeftData = srcEntry.LeftData
+					} else if srcEntry, hasSrc := mergeEntries[filepath.ToSlash(df.SourcePath)]; hasSrc {
+						entry.LeftData = srcEntry.LeftData
+					}
+				}
+				if entry.IsSymlink {
+					fd.Kind = DiffKindSymlink
+					fd.SymlinkOld = entry.LeftLink
+					fd.SymlinkNew = entry.RightLink
+					fd.Reason = "Symbolic link (not dereferenced)"
+					return fd
+				}
+				return classifyFullBytes(fd, df, patch, entry.LeftData, entry.RightData)
 			}
 		}
-		if entry.IsSymlink {
-			fd.Kind = DiffKindSymlink
-			fd.SymlinkOld = entry.LeftLink
-			fd.SymlinkNew = entry.RightLink
-			fd.Reason = "Symbolic link (not dereferenced)"
-			return fd
+		if df.Conflict && patch == nil {
+			if res, err := runner.Read(ctx, jj.FileShowArgs(details.CommitID, df.Path)...); err == nil {
+				return classifyFullBytes(fd, df, patch, nil, res.Stdout)
+			}
 		}
-		return classifyFullBytes(fd, df, patch, entry.LeftData, entry.RightData)
+		return classifyPatchOnly(df, patch)
 	}
 
 	// Single-parent revision: fetch full old/new contents safely gated on diff.files().status.
@@ -312,6 +332,9 @@ func classifyDiffFile(
 		}
 	}
 
+	if df.Status == "conflict" && oldErr != nil && newErr == nil {
+		return classifyFullBytes(fd, df, patch, nil, newBytes)
+	}
 	if oldErr != nil || newErr != nil {
 		// Fall back safely to patch view if file show cannot retrieve one side.
 		return classifyPatchOnly(df, patch)

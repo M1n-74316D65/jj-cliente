@@ -527,6 +527,7 @@ func TestBridge_SocketAuthShortPathAndCancelDeadlock(t *testing.T) {
 			`merge-tools.jj-cliente.diff-args=["--jj-tool","diff-dump","$left","$right"]`,
 			`merge-tools.jj-cliente.edit-args=`,
 			`merge-tools.jj-cliente.merge-args=`,
+			`merge-tools.jj-cliente.merge-tool-edits-conflict-markers=true`,
 			`ui.editor=["C:\\Program Files\\jj-cliente\\jj-cliente.exe","--jj-tool","editor"]`,
 		} {
 			if !strings.Contains(joined, wantSub) {
@@ -555,6 +556,12 @@ func TestBridge_SocketAuthShortPathAndCancelDeadlock(t *testing.T) {
 		}
 		if got := strings.TrimSuffix(string(out), "\n"); got != winExe {
 			t.Fatalf("jj parsed program = %q, want %q", got, winExe)
+		}
+
+		markersCmd := exec.Command(jjBin, append([]string{"config", "get", "merge-tools.jj-cliente.merge-tool-edits-conflict-markers"}, args...)...)
+		mOut, err := markersCmd.CombinedOutput()
+		if err != nil || strings.TrimSpace(string(mOut)) != "true" {
+			t.Fatalf("jj config get merge-tool-edits-conflict-markers = %q err=%v", mOut, err)
 		}
 
 		listCmd := exec.Command(jjBin, append([]string{"config", "list", "ui.editor"}, args...)...)

@@ -19,6 +19,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/hunkpicker"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/toast"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/workspace"
 )
 
@@ -911,6 +912,277 @@ func TestE2E_M3_SplitMultiSectionEditorAndCancel(t *testing.T) {
 		}
 		if u := h.tt.Untracked(); len(u) != 0 {
 			t.Fatalf("untracked UI elements after MsgEditor cancel: %v", u)
+		}
+	})
+}
+
+func TestE2E_M3_MergeEditorResolve(t *testing.T) {
+	clienteBin := buildClienteBin(t)
+
+	prepareTwoWay := func(file string, base, sideA, sideB string) func(jjBin, repoDir string) {
+		return func(jjBin, repoDir string) {
+			mustWriteFile(t, filepath.Join(repoDir, file), base)
+			runRawJJ(t, jjBin, repoDir, "commit", "-m", "base")
+			baseID := strings.TrimSpace(runRawJJ(t, jjBin, repoDir, "log", "--ignore-working-copy", "--no-graph", "-r", "@-", "-T", "commit_id"))
+
+			mustWriteFile(t, filepath.Join(repoDir, file), sideA)
+			runRawJJ(t, jjBin, repoDir, "describe", "-m", "branchA")
+			idA := strings.TrimSpace(runRawJJ(t, jjBin, repoDir, "log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "commit_id"))
+
+			runRawJJ(t, jjBin, repoDir, "new", baseID)
+			mustWriteFile(t, filepath.Join(repoDir, file), sideB)
+			runRawJJ(t, jjBin, repoDir, "describe", "-m", "branchB")
+			idB := strings.TrimSpace(runRawJJ(t, jjBin, repoDir, "log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "commit_id"))
+
+			runRawJJ(t, jjBin, repoDir, "new", "-m", "merge 2way", idA, idB)
+		}
+	}
+
+	t.Run("resolve_single_2way_conflict", func(t *testing.T) {
+		h := newM3UITest(t, clienteBin, prepareTwoWay("note.txt", "base\n", "side A\n", "side B\n"))
+
+		waitUIE2E(t, h.tt, "2-way conflicted revision loaded", func() bool {
+			b := h.model.Revision.Peek()
+			_, ok := h.tt.Find("Resolve file")
+			return b != nil && b.Details.Conflict && !h.model.LoadingRev.Peek() && ok
+		})
+		if h.tt.HasText("arrives in M3") {
+			t.Fatalf("unexpected stale M3 placeholder in UI texts: %v", h.tt.Texts())
+		}
+
+		prev := writeOpCount(h.model)
+		if err := h.tt.Click("Resolve file"); err != nil {
+			t.Fatalf("Click Resolve file: %v", err)
+		}
+
+		waitUIE2E(t, h.tt, "MergeEditor open for 2-way conflict", func() bool {
+			_, ok := h.tt.Find("Take A")
+			return h.model.MergeEditor.Open.Peek() && h.model.MergeEditor.HunkCount.Peek() == 1 && ok
+		})
+		if err := h.tt.Click("Take A"); err != nil {
+			t.Fatalf("Click Take A: %v", err)
+		}
+		h.tt.Frame()
+		if h.model.MergeEditor.HunkCount.Peek() != 0 {
+			t.Fatalf("expected HunkCount=0 after Take A, got %d", h.model.MergeEditor.HunkCount.Peek())
+		}
+		if err := h.tt.Click("Save"); err != nil {
+			t.Fatalf("Click Save in MergeEditor: %v", err)
+		}
+
+		waitUIE2E(t, h.tt, "2-way conflict resolved and refreshed", func() bool {
+			b := h.model.Revision.Peek()
+			return !h.model.MergeEditor.Open.Peek() &&
+				writeOpCount(h.model) > prev &&
+				!h.model.LoadingLog.Peek() &&
+				!h.model.LoadingRev.Peek() &&
+				b != nil && !b.Details.Conflict
+		})
+
+		if cf := strings.TrimSpace(runRawJJ(t, h.jjBin, h.repoDir, "log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "conflict")); cf != "false" {
+			t.Fatalf("@ conflict = %q, want false", cf)
+		}
+		got, err := os.ReadFile(filepath.Join(h.repoDir, "note.txt"))
+		if err != nil || string(got) != "side A\n" {
+			t.Fatalf("note.txt = %q (err=%v), want %q", got, err, "side A\n")
+		}
+		if u := h.tt.Untracked(); len(u) != 0 {
+			t.Fatalf("untracked UI elements after 2-way resolve: %v", u)
+		}
+	})
+
+	t.Run("resolve_3way_conflict_via_editor_tool", func(t *testing.T) {
+		h := newM3UITest(t, clienteBin, func(jjBin, repoDir string) {
+			mustWriteFile(t, filepath.Join(repoDir, "tri.txt"), "base\n")
+			runRawJJ(t, jjBin, repoDir, "commit", "-m", "base")
+			baseID := strings.TrimSpace(runRawJJ(t, jjBin, repoDir, "log", "--ignore-working-copy", "--no-graph", "-r", "@-", "-T", "commit_id"))
+
+			mustWriteFile(t, filepath.Join(repoDir, "tri.txt"), "alpha\n")
+			runRawJJ(t, jjBin, repoDir, "describe", "-m", "A")
+			idA := strings.TrimSpace(runRawJJ(t, jjBin, repoDir, "log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "commit_id"))
+
+			runRawJJ(t, jjBin, repoDir, "new", baseID)
+			mustWriteFile(t, filepath.Join(repoDir, "tri.txt"), "beta\n")
+			runRawJJ(t, jjBin, repoDir, "describe", "-m", "B")
+			idB := strings.TrimSpace(runRawJJ(t, jjBin, repoDir, "log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "commit_id"))
+
+			runRawJJ(t, jjBin, repoDir, "new", baseID)
+			mustWriteFile(t, filepath.Join(repoDir, "tri.txt"), "gamma\n")
+			runRawJJ(t, jjBin, repoDir, "describe", "-m", "C")
+			idC := strings.TrimSpace(runRawJJ(t, jjBin, repoDir, "log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "commit_id"))
+
+			runRawJJ(t, jjBin, repoDir, "new", "-m", "merge 3way", idA, idB, idC)
+		})
+
+		waitUIE2E(t, h.tt, "3-way conflicted revision loaded", func() bool {
+			b := h.model.Revision.Peek()
+			return b != nil && b.Details.Conflict && len(b.Files) == 1 && b.Files[0].Meta.ConflictSides >= 3 && !h.model.LoadingRev.Peek()
+		})
+		if !h.tt.HasText("Conflict (3 sides)") {
+			t.Fatalf("expected 'Conflict (3 sides)' banner, texts=%v", h.tt.Texts())
+		}
+
+		prev := writeOpCount(h.model)
+		if err := h.tt.Click("Resolve file"); err != nil {
+			t.Fatalf("Click Resolve file (3-way): %v", err)
+		}
+
+		waitUIE2E(t, h.tt, "MergeEditor open via :editor for 3-way conflict", func() bool {
+			_, ok := h.tt.Find("Take C")
+			return h.model.MergeEditor.Open.Peek() && ok
+		})
+		if err := h.tt.Click("Take C"); err != nil {
+			t.Fatalf("Click Take C: %v", err)
+		}
+		h.tt.Frame()
+		if err := h.tt.Click("Save"); err != nil {
+			t.Fatalf("Click Save (3-way): %v", err)
+		}
+
+		waitUIE2E(t, h.tt, "3-way conflict resolved and refreshed", func() bool {
+			b := h.model.Revision.Peek()
+			return !h.model.MergeEditor.Open.Peek() &&
+				writeOpCount(h.model) > prev &&
+				!h.model.LoadingLog.Peek() &&
+				!h.model.LoadingRev.Peek() &&
+				b != nil && !b.Details.Conflict
+		})
+
+		got, err := os.ReadFile(filepath.Join(h.repoDir, "tri.txt"))
+		if err != nil || string(got) != "gamma\n" {
+			t.Fatalf("tri.txt = %q (err=%v), want %q", got, err, "gamma\n")
+		}
+		if u := h.tt.Untracked(); len(u) != 0 {
+			t.Fatalf("untracked UI elements after 3-way resolve: %v", u)
+		}
+	})
+
+	t.Run("resolve_batch_two_files_cancel_second", func(t *testing.T) {
+		h := newM3UITest(t, clienteBin, func(jjBin, repoDir string) {
+			mustWriteFile(t, filepath.Join(repoDir, "a.txt"), "a0\n")
+			mustWriteFile(t, filepath.Join(repoDir, "b.txt"), "b0\n")
+			runRawJJ(t, jjBin, repoDir, "commit", "-m", "base")
+			baseID := strings.TrimSpace(runRawJJ(t, jjBin, repoDir, "log", "--ignore-working-copy", "--no-graph", "-r", "@-", "-T", "commit_id"))
+
+			mustWriteFile(t, filepath.Join(repoDir, "a.txt"), "a1\n")
+			mustWriteFile(t, filepath.Join(repoDir, "b.txt"), "b1\n")
+			runRawJJ(t, jjBin, repoDir, "describe", "-m", "branchA")
+			idA := strings.TrimSpace(runRawJJ(t, jjBin, repoDir, "log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "commit_id"))
+
+			runRawJJ(t, jjBin, repoDir, "new", baseID)
+			mustWriteFile(t, filepath.Join(repoDir, "a.txt"), "a2\n")
+			mustWriteFile(t, filepath.Join(repoDir, "b.txt"), "b2\n")
+			runRawJJ(t, jjBin, repoDir, "describe", "-m", "branchB")
+			idB := strings.TrimSpace(runRawJJ(t, jjBin, repoDir, "log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "commit_id"))
+
+			runRawJJ(t, jjBin, repoDir, "new", "-m", "merge batch", idA, idB)
+		})
+
+		waitUIE2E(t, h.tt, "2 conflicted files loaded", func() bool {
+			b := h.model.Revision.Peek()
+			_, ok := h.tt.Find("Resolve all")
+			return b != nil && b.Details.Conflict && len(b.Files) == 2 && !h.model.LoadingRev.Peek() && ok
+		})
+
+		prev := writeOpCount(h.model)
+		if err := h.tt.Click("Resolve all"); err != nil {
+			t.Fatalf("Click Resolve all: %v", err)
+		}
+
+		// File 1: resolve a.txt via Take A + Save.
+		waitUIE2E(t, h.tt, "MergeEditor open for first file a.txt", func() bool {
+			_, ok := h.tt.Find("Take A")
+			return h.model.MergeEditor.Open.Peek() && strings.Contains(h.model.MergeEditor.FileLabel.Peek(), "a.txt") && ok
+		})
+		if err := h.tt.Click("Take A"); err != nil {
+			t.Fatalf("Click Take A on a.txt: %v", err)
+		}
+		h.tt.Frame()
+		if err := h.tt.Click("Save"); err != nil {
+			t.Fatalf("Click Save on a.txt: %v", err)
+		}
+
+		// File 2: wait for b.txt in MergeEditor and Cancel.
+		waitUIE2E(t, h.tt, "MergeEditor open for second file b.txt", func() bool {
+			return h.model.MergeEditor.Open.Peek() && strings.Contains(h.model.MergeEditor.FileLabel.Peek(), "b.txt")
+		})
+		if err := h.tt.Click("Cancel"); err != nil {
+			t.Fatalf("Click Cancel on b.txt: %v", err)
+		}
+
+		waitUIE2E(t, h.tt, "partial batch resolve cancel toast and refresh", func() bool {
+			if h.model.MergeEditor.Open.Peek() || h.model.LoadingLog.Peek() || h.model.LoadingRev.Peek() {
+				return false
+			}
+			for _, it := range h.model.Toasts.Items.Peek() {
+				if strings.Contains(it.Message, "Resolved 1 of 2") {
+					return true
+				}
+			}
+			return false
+		})
+
+		gotA, err := os.ReadFile(filepath.Join(h.repoDir, "a.txt"))
+		if err != nil || string(gotA) != "a1\n" {
+			t.Fatalf("a.txt after partial resolve = %q (err=%v), want %q", gotA, err, "a1\n")
+		}
+		if cf := strings.TrimSpace(runRawJJ(t, h.jjBin, h.repoDir, "log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "conflict")); cf != "true" {
+			t.Fatalf("@ should still have conflict on b.txt, conflict=%q", cf)
+		}
+
+		// Write queue must remain unblocked.
+		prev2 := writeOpCount(h.model)
+		_ = prev
+		h.model.DescribeRevision(currentWCRow(t, h.model).CommitID, "after partial cancel")
+		waitUIE2E(t, h.tt, "describe after partial cancel", func() bool {
+			return writeOpCount(h.model) > prev2 && !h.model.LoadingLog.Peek()
+		})
+		if d := strings.TrimSpace(runRawJJ(t, h.jjBin, h.repoDir, "log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "description")); d != "after partial cancel" {
+			t.Fatalf("expected describe after partial cancel, got %q", d)
+		}
+	})
+
+	t.Run("resolve_unchanged_output_notice", func(t *testing.T) {
+		h := newM3UITest(t, clienteBin, prepareTwoWay("keep.txt", "base\n", "left\n", "right\n"))
+
+		waitUIE2E(t, h.tt, "unchanged test conflict loaded", func() bool {
+			b := h.model.Revision.Peek()
+			_, ok := h.tt.Find("Resolve file")
+			return b != nil && b.Details.Conflict && !h.model.LoadingRev.Peek() && ok
+		})
+
+		prev := writeOpCount(h.model)
+		if err := h.tt.Click("Resolve file"); err != nil {
+			t.Fatalf("Click Resolve file: %v", err)
+		}
+		waitUIE2E(t, h.tt, "MergeEditor open for unchanged save test", func() bool {
+			return h.model.MergeEditor.Open.Peek() && h.model.MergeEditor.HunkCount.Peek() == 1
+		})
+
+		if err := h.tt.Click("Allow saving unresolved markers"); err != nil {
+			t.Fatalf("Click Allow saving unresolved markers: %v", err)
+		}
+		h.tt.Frame()
+		if err := h.tt.Click("Save"); err != nil {
+			t.Fatalf("Click Save unchanged: %v", err)
+		}
+
+		waitUIE2E(t, h.tt, "unchanged output notice shown", func() bool {
+			if h.model.MergeEditor.Open.Peek() || writeOpCount(h.model) <= prev || h.model.LoadingLog.Peek() {
+				return false
+			}
+			for _, it := range h.model.Toasts.Items.Peek() {
+				if strings.Contains(it.Message, "No changes written") {
+					return true
+				}
+			}
+			return false
+		})
+
+		for _, it := range h.model.Toasts.Items.Peek() {
+			if it.Severity == toast.SeverityError {
+				t.Fatalf("ErrUnchangedResolveOutput should surface as warning notice, got SeverityError toast: %+v", it)
+			}
 		}
 	})
 }

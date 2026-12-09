@@ -27,6 +27,8 @@ type State struct {
 
 	OnToggleLayout func()
 	OnClearCompare func()
+	OnResolveFile  func(file repo.FileDiff)
+	OnResolveAll   func()
 }
 
 type diffMountKey struct {
@@ -189,6 +191,10 @@ func View(st *State) {
 				selected = &files[0]
 			}
 
+			if k.CompareFrom == "" && k.CompareTo == "" && selected.Meta.Conflict {
+				renderConflictBanner(st, *selected)
+			}
+
 			renderSelectedFileDiff(st, *selected, k)
 		})
 	})
@@ -256,6 +262,49 @@ func mountPatchOnly(f repo.FileDiff, layout editor.DiffLayout) {
 	editor.DiffView(d).Style(s.Grow(1), s.Width(s.Fill))
 }
 
+func renderConflictBanner(st *State, f repo.FileDiff) {
+	sides := f.Meta.ConflictSides
+	if sides < 2 {
+		sides = 2
+	}
+	conflictCount := 0
+	if b := st.Revision.Peek(); b != nil {
+		for _, rf := range b.Files {
+			if rf.Meta.Conflict {
+				conflictCount++
+			}
+		}
+	}
+
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Padding(6, 12),
+		s.Gap(8),
+		s.Align(s.Center),
+		s.Background(s.RGBA(220, 38, 38, 0.10)),
+		s.BorderWidth(0, 0, 1, 0),
+		s.BorderColor(s.Palette.Danger),
+	).Children(func() {
+		ui.Text(fmt.Sprintf("Conflict (%d sides)", sides)).
+			Style(s.TextColor(s.Palette.Danger), s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1))
+		ui.Button("Resolve file").
+			Style(s.Padding(3, 10), s.FontSize(11)).
+			Disabled(st.OnResolveFile == nil).
+			OnClick(func() {
+				if st.OnResolveFile != nil {
+					st.OnResolveFile(f)
+				}
+			})
+		if conflictCount > 1 && st.OnResolveAll != nil {
+			ui.Button("Resolve all").
+				Style(s.Padding(3, 10), s.FontSize(11)).
+				OnClick(func() {
+					st.OnResolveAll()
+				})
+		}
+	})
+}
+
 func renderNoticeCard(title, path, details string, f repo.FileDiff) {
 	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(16)).Children(func() {
 		ui.Column().Style(theme.CardStyle, s.Width(s.Fill)).Children(func() {
@@ -268,7 +317,7 @@ func renderNoticeCard(title, path, details string, f repo.FileDiff) {
 				ui.Text(fmt.Sprintf("Size: old %d bytes → new %d bytes", f.OldBytes, f.NewBytes)).Style(theme.MutedSmall)
 			}
 			if f.Meta.Conflict {
-				ui.Text(fmt.Sprintf("Conflict: %d sides (resolution arrives in M3)", f.Meta.ConflictSides)).
+				ui.Text(fmt.Sprintf("Conflict: %d sides", f.Meta.ConflictSides)).
 					Style(s.TextColor(s.Palette.Danger), s.FontSize(12))
 			}
 		})
@@ -286,6 +335,8 @@ func formatFileChipLabel(f repo.FileDiff) string {
 		prefix = "R"
 	case "copied":
 		prefix = "C"
+	case "conflict":
+		prefix = "!"
 	}
 	name := f.DisplayPath()
 	if f.Meta.Status == "renamed" && f.Meta.SourcePath != "" && f.Meta.SourcePath != name {

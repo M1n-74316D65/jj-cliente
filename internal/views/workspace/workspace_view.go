@@ -5,7 +5,9 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/M1n-74316D65/jj-cliente/internal/app"
 	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
+	"github.com/M1n-74316D65/jj-cliente/internal/conflicts"
 	"github.com/M1n-74316D65/jj-cliente/internal/graph"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
@@ -31,6 +34,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/views/divergence"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/hunkpicker"
 	logview "github.com/M1n-74316D65/jj-cliente/internal/views/log"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/mergeeditor"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/msgeditor"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/rebase"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/toast"
@@ -98,6 +102,7 @@ type Model struct {
 	DiffState       *diffview.State
 	HunkPicker      *hunkpicker.State
 	MsgEditor       *msgeditor.State
+	MergeEditor     *mergeeditor.State
 
 	OnOpenRepoDialog func()
 	OnCopyOverride   func(string)
@@ -164,6 +169,7 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		cancel:             cancel,
 		HunkPicker:         hunkpicker.NewState(),
 		MsgEditor:          msgeditor.NewState(),
+		MergeEditor:        mergeeditor.NewState(),
 		Rows:               ui.NewSignalFunc([]logview.LogItem(nil), nil),
 		RawRows:            ui.NewSignalFunc([]jj.LogRow(nil), nil),
 		LogLimit:           ui.NewSignal(defaultLogLimit),
@@ -354,6 +360,9 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		OnResolveDivergence: func(changeID, commitID string) {
 			m.OpenDivergence(changeID, commitID)
 		},
+		OnResolveConflicts: func(row jj.LogRow) {
+			m.ResolveConflictsForRow(row)
+		},
 		HoverTargetCommit: ui.NewSignal(""),
 		HoverZone:         ui.NewSignal(logview.ZoneNone),
 		HoverCommand:      ui.NewSignal(""),
@@ -379,6 +388,22 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		},
 		OnClearCompare: func() {
 			m.ClearCompare()
+		},
+		OnResolveFile: func(file repo.FileDiff) {
+			if b := m.Revision.Peek(); b != nil {
+				m.ResolveFile(b.Details.CommitID, file)
+			}
+		},
+		OnResolveAll: func() {
+			if b := m.Revision.Peek(); b != nil {
+				var conflicted []repo.FileDiff
+				for _, f := range b.Files {
+					if f.Meta.Conflict {
+						conflicted = append(conflicted, f)
+					}
+				}
+				m.ResolveFiles(b.Details.CommitID, conflicted)
+			}
 		},
 	}
 
@@ -611,6 +636,7 @@ func (m *Model) View() {
 	rebase.View(m.RebaseState)
 	hunkpicker.View(m.HunkPicker)
 	msgeditor.View(m.MsgEditor)
+	mergeeditor.View(m.MergeEditor)
 	command.Palette(m.Palette, m.paletteItems, m.runCommand)
 	ui.AlertDialog(m.immEditDialogOpen, "Revision is immutable", m.immEditDialogMsg,
 		ui.AlertButton{Label: "Cancel"},
@@ -869,22 +895,58 @@ func (m *Model) RunWriteOp(op repo.WriteOp, onSuccess func(repo.WriteResult)) {
 	}()
 }
 
-// RunInteractiveTool submits an interactive jj operation via SubmitInteractive,
-// presents HunkPicker for diffedit requests on the UI thread, and reports the
+// RunInteractiveTool submits an interactive write op to the bridge-backed write queue,
+// dispatches Hunk Picker / MsgEditor / MergeEditor requests on the UI thread, and reports the
 // completed or cancelled outcome via Toasts and onSuccess.
 func (m *Model) RunInteractiveTool(label, title, subtitle string, op repo.WriteOp, onSuccess func(repo.WriteResult)) {
 	if m.svc == nil {
 		return
 	}
+	resCh := m.submitInteractiveAsync(title, subtitle, op)
+	go func() {
+		res := <-resCh
+		m.dispatch(func() {
+			if res.Err != nil {
+				errText := res.Err.Error()
+				stderrText := string(res.Res.Stderr)
+				if strings.Contains(errText, "cancelled by user") || strings.Contains(stderrText, "cancelled by user") {
+					if m.Toasts != nil && label != "" {
+						m.Toasts.Push(label+" cancelled", toast.SeverityInfo, "", nil)
+					}
+					return
+				}
+				if m.Toasts != nil {
+					m.Toasts.Push(errText, toast.SeverityError, "", nil)
+				}
+				return
+			}
+			if op.Undoable && op.Label != "" && m.Toasts != nil {
+				m.Toasts.Push(op.Label+" completed", toast.SeverityInfo, "Undo", func() {
+					m.Undo()
+				})
+			}
+			if onSuccess != nil {
+				onSuccess(res)
+			}
+			m.Refresh()
+		})
+	}()
+}
+
+func (m *Model) submitInteractiveAsync(title, subtitle string, op repo.WriteOp) <-chan repo.WriteResult {
 	ctx := m.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	resCh := m.svc.SubmitInteractive(ctx, op, func(hctx context.Context, req bridge.Request) bridge.Response {
+	return m.svc.SubmitInteractive(ctx, op, func(hctx context.Context, req bridge.Request) bridge.Response {
 		switch req.Kind {
 		case "diffedit":
 			if len(req.Args) < 2 {
 				return bridge.Response{OK: false, Error: "diffedit requires left and right directories"}
+			}
+		case "merge":
+			if len(req.Args) < 4 {
+				return bridge.Response{OK: false, Error: "merge requires base, left, right, and output paths"}
 			}
 		case "editor":
 			if len(req.Args) < 1 {
@@ -927,7 +989,46 @@ func (m *Model) RunInteractiveTool(label, title, subtitle string, op repo.WriteO
 				m.HunkPicker.OnCancel = func() {
 					sendResp(bridge.Response{OK: false, Error: "cancelled by user"})
 				}
+			case "merge":
+				if m.MergeEditor == nil {
+					sendResp(bridge.Response{OK: false, Error: "merge editor unavailable"})
+					return
+				}
+				if err := m.MergeEditor.LoadMerge(title, subtitle, req.Args[0], req.Args[1], req.Args[2], req.Args[3]); err != nil {
+					sendResp(bridge.Response{OK: false, Error: err.Error()})
+					return
+				}
+				m.MergeEditor.OnSave = func() error {
+					sendResp(bridge.Response{OK: true})
+					return nil
+				}
+				m.MergeEditor.OnCancel = func() {
+					sendResp(bridge.Response{OK: false, Error: "cancelled by user"})
+				}
 			case "editor":
+				raw, err := os.ReadFile(req.Args[0])
+				if err != nil {
+					sendResp(bridge.Response{OK: false, Error: err.Error()})
+					return
+				}
+				if parsed, _ := conflicts.Parse(raw); parsed.HasConflicts() {
+					if m.MergeEditor == nil {
+						sendResp(bridge.Response{OK: false, Error: "merge editor unavailable"})
+						return
+					}
+					if err := m.MergeEditor.LoadConflictFile(title, subtitle, req.Args[0]); err != nil {
+						sendResp(bridge.Response{OK: false, Error: err.Error()})
+						return
+					}
+					m.MergeEditor.OnSave = func() error {
+						sendResp(bridge.Response{OK: true})
+						return nil
+					}
+					m.MergeEditor.OnCancel = func() {
+						sendResp(bridge.Response{OK: false, Error: "cancelled by user"})
+					}
+					return
+				}
 				if m.MsgEditor == nil {
 					sendResp(bridge.Response{OK: false, Error: "message editor unavailable"})
 					return
@@ -956,38 +1057,13 @@ func (m *Model) RunInteractiveTool(label, title, subtitle string, op repo.WriteO
 				if m.MsgEditor != nil {
 					m.MsgEditor.Close()
 				}
+				if m.MergeEditor != nil {
+					m.MergeEditor.Close()
+				}
 			})
 			return bridge.Response{OK: false, Error: "bridge cancelled"}
 		}
 	})
-	go func() {
-		res := <-resCh
-		m.dispatch(func() {
-			if res.Err != nil {
-				errText := res.Err.Error()
-				stderrText := string(res.Res.Stderr)
-				if strings.Contains(errText, "cancelled by user") || strings.Contains(stderrText, "cancelled by user") {
-					if m.Toasts != nil && label != "" {
-						m.Toasts.Push(label+" cancelled", toast.SeverityInfo, "", nil)
-					}
-					return
-				}
-				if m.Toasts != nil {
-					m.Toasts.Push(errText, toast.SeverityError, "", nil)
-				}
-				return
-			}
-			if op.Undoable && op.Label != "" && m.Toasts != nil {
-				m.Toasts.Push(op.Label+" completed", toast.SeverityInfo, "Undo", func() {
-					m.Undo()
-				})
-			}
-			if onSuccess != nil {
-				onSuccess(res)
-			}
-			m.Refresh()
-		})
-	}()
 }
 
 // SplitRevision runs `jj split -r <id> --tool jj-cliente` via Hunk Picker.
@@ -1078,6 +1154,206 @@ func (m *Model) DiffEditRevision(row jj.LogRow) {
 			m.staleCommitID = row.CommitID
 		},
 	)
+}
+
+func (m *Model) stableResolveRev(rev string) (targetRev string, isWC bool) {
+	if rev == "" || rev == "@" {
+		return "@", true
+	}
+	for _, r := range m.RawRows.Peek() {
+		if r.CommitID == rev || r.ChangeID == rev {
+			if r.WC {
+				return "@", true
+			}
+			if !r.Divergent && r.ChangeID != "" {
+				return r.ChangeID, false
+			}
+			return rev, false
+		}
+	}
+	if b := m.Revision.Peek(); b != nil && (b.Details.CommitID == rev || b.Details.ChangeID == rev) {
+		if b.Details.WC {
+			return "@", true
+		}
+		if !b.Details.Divergent && b.Details.ChangeID != "" {
+			return b.Details.ChangeID, false
+		}
+	}
+	return rev, false
+}
+
+// ResolveFile resolves a single conflicted file via `jj resolve`, choosing
+// `:editor` for 3+ sided conflicts and `jj-cliente` otherwise.
+func (m *Model) ResolveFile(rev string, file repo.FileDiff) {
+	if file.DisplayPath() == "" {
+		return
+	}
+	m.ResolveFiles(rev, []repo.FileDiff{file})
+}
+
+// ResolveFiles resolves each file in its own sequential `jj resolve`
+// invocation, handling unchanged outputs as notices and partial batch cancels.
+func (m *Model) ResolveFiles(rev string, files []repo.FileDiff) {
+	if m.svc == nil || len(files) == 0 {
+		return
+	}
+	targetRev, isWC := m.stableResolveRev(rev)
+	queue := append([]repo.FileDiff(nil), files...)
+
+	go func() {
+		resolvedCount := 0
+		unchangedCount := 0
+		total := len(queue)
+
+		for _, f := range queue {
+			if m.ctx != nil && m.ctx.Err() != nil {
+				return
+			}
+			path := f.DisplayPath()
+			if path == "" {
+				continue
+			}
+			tool := "jj-cliente"
+			if f.Meta.ConflictSides >= 3 {
+				tool = ":editor"
+			}
+			res := <-m.submitInteractiveAsync(
+				"Resolve Conflict",
+				fmt.Sprintf("%s (%s)", path, tool),
+				repo.WriteOp{
+					Label:    "Resolve " + path,
+					Args:     jj.ResolveArgs(targetRev, tool, path),
+					Undoable: true,
+				},
+			)
+			if res.Err != nil {
+				errText := res.Err.Error()
+				stderrText := string(res.Res.Stderr)
+				var cliErr *jj.CLIError
+				errors.As(res.Err, &cliErr)
+
+				if (cliErr != nil && cliErr.Kind == jj.ErrUnchangedResolveOutput) ||
+					strings.Contains(strings.ToLower(errText+stderrText), "output file is either unchanged or empty") {
+					unchangedCount++
+					p := path
+					m.dispatch(func() {
+						if m.Toasts != nil {
+							m.Toasts.Push("No changes written for "+p+" — conflict kept", toast.SeverityWarn, "", nil)
+						}
+					})
+					continue
+				}
+
+				if strings.Contains(errText, "cancelled by user") ||
+					strings.Contains(stderrText, "cancelled by user") ||
+					(cliErr != nil && cliErr.Kind == jj.ErrPartialResolveCancel) {
+					rc := resolvedCount
+					m.dispatch(func() {
+						if rc > 0 {
+							m.pendingWCSelect = isWC
+							if isWC {
+								m.selectedChangeID = ""
+							}
+							if m.Toasts != nil {
+								m.Toasts.Push(
+									fmt.Sprintf("Resolved %d of %d files before cancelling", rc, total),
+									toast.SeverityWarn,
+									"Undo",
+									func() { m.Undo() },
+								)
+							}
+							m.Refresh()
+							return
+						}
+						if m.Toasts != nil {
+							m.Toasts.Push("Resolve cancelled", toast.SeverityInfo, "", nil)
+						}
+					})
+					return
+				}
+
+				m.dispatch(func() {
+					if m.Toasts != nil {
+						m.Toasts.Push(errText, toast.SeverityError, "", nil)
+					}
+					if resolvedCount > 0 {
+						m.Refresh()
+					}
+				})
+				return
+			}
+			resolvedCount++
+		}
+
+		m.dispatch(func() {
+			if resolvedCount > 0 {
+				m.pendingWCSelect = isWC
+				if isWC {
+					m.selectedChangeID = ""
+				}
+				if m.Toasts != nil {
+					msg := "Resolved conflict"
+					if total == 1 {
+						msg = "Resolved " + queue[0].DisplayPath()
+					} else {
+						msg = fmt.Sprintf("Resolved %d conflicts", resolvedCount)
+					}
+					m.Toasts.Push(msg, toast.SeverityInfo, "Undo", func() {
+						m.Undo()
+					})
+				}
+				m.Refresh()
+			} else if unchangedCount > 0 {
+				m.Refresh()
+			}
+		})
+	}()
+}
+
+// ResolveConflictsForRow resolves all conflicted files belonging to row sequentially.
+func (m *Model) ResolveConflictsForRow(row jj.LogRow) {
+	if m.svc == nil || row.CommitID == "" || row.IsRoot() || row.Immutable || !row.Conflict {
+		return
+	}
+	if b := m.Revision.Peek(); b != nil && b.Details.CommitID == row.CommitID {
+		var conflicted []repo.FileDiff
+		for _, f := range b.Files {
+			if f.Meta.Conflict {
+				conflicted = append(conflicted, f)
+			}
+		}
+		if len(conflicted) > 0 {
+			m.ResolveFiles(row.CommitID, conflicted)
+			return
+		}
+	}
+	m.svc.LoadRevision(row.CommitID, func(_ uint64, bundle repo.RevisionBundle, err error) {
+		if err != nil {
+			m.dispatch(func() {
+				if m.Toasts != nil {
+					m.Toasts.Push(err.Error(), toast.SeverityError, "", nil)
+				}
+			})
+			return
+		}
+		var conflicted []repo.FileDiff
+		for _, f := range bundle.Files {
+			if f.Meta.Conflict {
+				conflicted = append(conflicted, f)
+			}
+		}
+		if len(conflicted) == 0 {
+			m.dispatch(func() {
+				if m.Toasts != nil {
+					m.Toasts.Push("No conflicted files found in revision", toast.SeverityInfo, "", nil)
+				}
+			})
+			return
+		}
+		m.dispatch(func() {
+			m.ResolveFiles(row.CommitID, conflicted)
+		})
+	})
 }
 
 func (m *Model) selectedLogRow() (jj.LogRow, bool) {
@@ -1800,6 +2076,9 @@ func (m *Model) Close() {
 	if m.MsgEditor != nil {
 		m.MsgEditor.Close()
 	}
+	if m.MergeEditor != nil {
+		m.MergeEditor.Close()
+	}
 	if m.Toasts != nil {
 		m.Toasts.Close()
 	}
@@ -1978,6 +2257,7 @@ func (m *Model) paletteItems() []command.Item {
 		{ID: "squash-interactive", Title: "Squash Revision Interactively…", Keywords: "squash interactive tool", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable || len(b.Details.Parents) == 0},
 		{ID: "restore-interactive", Title: "Restore Revision Interactively…", Keywords: "restore revert interactive tool", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable || len(b.Details.Parents) == 0},
 		{ID: "diffedit", Title: "Diff Edit Revision…", Keywords: "diffedit touch up hunk", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable},
+		{ID: "resolve", Title: "Resolve Conflicts…", Keywords: "conflict merge resolve", Disabled: !hasSel || b.Details.IsRoot() || b.Details.Immutable || !b.Details.Conflict},
 		{ID: "update-stale", Title: "Update Stale Working Copy", Keywords: "workspace stale recover", Disabled: m.StaleWarning.Get() == ""},
 		{ID: "open-repo", Title: "Open Repository…", Keywords: "workspace switch window", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyO}, Disabled: m.OnOpenRepoDialog == nil},
 	}
@@ -2076,6 +2356,10 @@ func (m *Model) runCommand(id string) {
 	case "diffedit":
 		if row, ok := m.selectedLogRow(); ok {
 			m.DiffEditRevision(row)
+		}
+	case "resolve":
+		if row, ok := m.selectedLogRow(); ok {
+			m.ResolveConflictsForRow(row)
 		}
 	case "update-stale":
 		m.UpdateStaleWorkingCopy()

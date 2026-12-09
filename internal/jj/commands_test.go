@@ -237,6 +237,21 @@ func TestCommandBuilders(t *testing.T) {
 				got:  jj.DiffEditArgs("c1"),
 				want: []string{"diffedit", "-r", "c1", "--tool", "jj-cliente"},
 			},
+			{
+				name: "ResolveArgs_2way_tool",
+				got:  jj.ResolveArgs("c1", "jj-cliente", "dir/a b.txt"),
+				want: []string{"resolve", "-r", "c1", "--tool", "jj-cliente", "--", `root-file:"dir/a b.txt"`},
+			},
+			{
+				name: "ResolveArgs_3way_editor",
+				got:  jj.ResolveArgs("c1", ":editor", "conflict.txt"),
+				want: []string{"resolve", "-r", "c1", "--tool", ":editor", "--", `root-file:"conflict.txt"`},
+			},
+			{
+				name: "ResolveArgs_empty_rev",
+				got:  jj.ResolveArgs("", ":editor", "c.txt"),
+				want: []string{"resolve", "--tool", ":editor", "--", `root-file:"c.txt"`},
+			},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {

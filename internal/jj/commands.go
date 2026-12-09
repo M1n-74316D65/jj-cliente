@@ -283,6 +283,21 @@ func DiffEditArgs(commitID string) []string {
 	return []string{"diffedit", "-r", commitID, "--tool", "jj-cliente"}
 }
 
+// ResolveArgs builds `jj resolve [-r <rev>] [--tool <tool>] [-- root-file:"<path>"]`.
+func ResolveArgs(rev, tool, path string) []string {
+	args := []string{"resolve"}
+	if rev != "" {
+		args = append(args, "-r", rev)
+	}
+	if tool != "" {
+		args = append(args, "--tool", tool)
+	}
+	if path != "" {
+		args = append(args, "--", FilesetRootFile(path))
+	}
+	return args
+}
+
 // RebaseMode selects how source revisions are matched in `jj rebase`.
 type RebaseMode string
 

@@ -445,11 +445,12 @@ func normalizeToolArgs(kind string, args []string) []string {
 // ToolConfig returns jj --config arguments configuring merge-tools.jj-cliente.* and ui.editor
 // with strict TOML escaping for executable paths (including Windows backslashes and spaces).
 func ToolConfig(exe string) []string {
-	args := make([]string, 0, 10)
+	args := make([]string, 0, 12)
 	args = append(args, jj.ConfigStringArgs("merge-tools.jj-cliente.program", exe)...)
 	args = append(args, jj.ConfigArrayArgs("merge-tools.jj-cliente.diff-args", []string{"--jj-tool", "diff-dump", "$left", "$right"})...)
 	args = append(args, jj.ConfigArrayArgs("merge-tools.jj-cliente.edit-args", []string{"--jj-tool", "diffedit", "$left", "$right", "$output"})...)
 	args = append(args, jj.ConfigArrayArgs("merge-tools.jj-cliente.merge-args", []string{"--jj-tool", "merge", "$base", "$left", "$right", "$output"})...)
+	args = append(args, "--config", "merge-tools.jj-cliente.merge-tool-edits-conflict-markers=true")
 	args = append(args, jj.ConfigArrayArgs("ui.editor", []string{exe, "--jj-tool", "editor"})...)
 	return args
 }
