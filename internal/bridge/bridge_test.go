@@ -694,3 +694,121 @@ func TestBridge_SocketAuthShortPathAndCancelDeadlock(t *testing.T) {
 		}
 	})
 }
+
+func TestBridge_MultiplexedRoutesAndPerRequestCancel(t *testing.T) {
+	srv, err := bridge.Listen(t.Context(), t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("bridge.Listen failed: %v", err)
+	}
+	defer srv.Close()
+
+	// 1. Unregistered RequestID must fail immediately without crashing the server.
+	code, _, stderr := runToolSubprocess(t, srv.Path, srv.Token, "unregistered-id", "diffedit", []string{"/tmp/a", "/tmp/b"})
+	if code == 0 {
+		t.Fatalf("expected non-zero exit for unregistered RequestID, got 0 (stderr=%q)", stderr)
+	}
+	if !strings.Contains(stderr, "unknown request id") {
+		t.Fatalf("expected 'unknown request id' in stderr, got %q", stderr)
+	}
+
+	// 2. Wrong Token on a registered RequestID must be rejected without invoking the handler.
+	var wrongMu sync.Mutex
+	wrongInvoked := false
+	unregWrong := srv.Register("req-wrong-tok", func(_ context.Context, _ bridge.Request) bridge.Response {
+		wrongMu.Lock()
+		wrongInvoked = true
+		wrongMu.Unlock()
+		return bridge.Response{OK: true}
+	})
+	defer unregWrong()
+
+	code, _, stderr = runToolSubprocess(t, srv.Path, "wrong-token", "req-wrong-tok", "diffedit", []string{"/tmp/a", "/tmp/b"})
+	if code == 0 {
+		t.Fatalf("expected non-zero exit for wrong token, got 0 (stderr=%q)", stderr)
+	}
+	if !strings.Contains(stderr, "unauthorized") {
+		t.Fatalf("expected 'unauthorized' in stderr, got %q", stderr)
+	}
+	wrongMu.Lock()
+	wasWrongInvoked := wrongInvoked
+	wrongMu.Unlock()
+	if wasWrongInvoked {
+		t.Fatal("wrong token unexpectedly invoked registered handler")
+	}
+	unregWrong()
+
+	// 3. Two concurrent routes must run independently without cross-talk, and cancelling
+	// one via unregister() must unblock only its caller cleanly while keeping srv alive.
+	reqAEntered := make(chan struct{})
+	var reqAOnce sync.Once
+	unregA := srv.Register("reqA", func(ctx context.Context, _ bridge.Request) bridge.Response {
+		reqAOnce.Do(func() { close(reqAEntered) })
+		<-ctx.Done()
+		return bridge.Response{OK: false, Error: "bridge cancelled"}
+	})
+	var unregAOnce sync.Once
+	defer unregAOnce.Do(unregA)
+
+	type subRes struct {
+		code   int
+		stdout string
+		stderr string
+	}
+	reqACh := make(chan subRes, 1)
+	go func() {
+		c, out, errOut := runToolSubprocess(t, srv.Path, srv.Token, "reqA", "diffedit", []string{"/tmp/a1", "/tmp/a2"})
+		reqACh <- subRes{code: c, stdout: out, stderr: errOut}
+	}()
+
+	select {
+	case <-reqAEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for reqA handler to start")
+	}
+
+	var reqBMu sync.Mutex
+	var reqBGot bridge.Request
+	unregB := srv.Register("reqB", func(_ context.Context, req bridge.Request) bridge.Response {
+		reqBMu.Lock()
+		reqBGot = req
+		reqBMu.Unlock()
+		return bridge.Response{OK: true}
+	})
+	defer unregB()
+
+	cB, _, errB := runToolSubprocess(t, srv.Path, srv.Token, "reqB", "diffedit", []string{"/tmp/b1", "/tmp/b2"})
+	if cB != 0 {
+		t.Fatalf("reqB failed while reqA was blocked: exit=%d stderr=%q", cB, errB)
+	}
+	reqBMu.Lock()
+	gotB := reqBGot
+	reqBMu.Unlock()
+	if gotB.RequestID != "reqB" || gotB.Kind != "diffedit" {
+		t.Fatalf("reqB handler received unexpected request: %+v", gotB)
+	}
+
+	// Cancel reqA via unregister() while it is still blocked in-flight.
+	unregAOnce.Do(unregA)
+	select {
+	case resA := <-reqACh:
+		if resA.code == 0 {
+			t.Fatalf("expected non-zero exit for cancelled reqA, got 0 (stdout=%q stderr=%q)", resA.stdout, resA.stderr)
+		}
+		if !strings.Contains(resA.stderr, "bridge cancelled") {
+			t.Fatalf("expected 'bridge cancelled' in reqA stderr, got %q", resA.stderr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for cancelled reqA subprocess to exit")
+	}
+
+	// Verify server remains healthy for subsequent routes after reqA cancellation.
+	unregC := srv.Register("reqC", func(_ context.Context, _ bridge.Request) bridge.Response {
+		return bridge.Response{OK: true}
+	})
+	defer unregC()
+
+	cC, _, errC := runToolSubprocess(t, srv.Path, srv.Token, "reqC", "diffedit", []string{"/tmp/c1", "/tmp/c2"})
+	if cC != 0 {
+		t.Fatalf("reqC failed after reqA cancellation: exit=%d stderr=%q", cC, errC)
+	}
+}

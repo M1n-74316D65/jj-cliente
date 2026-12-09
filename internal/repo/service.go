@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
 	"github.com/M1n-74316D65/jj-cliente/internal/graph"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 )
@@ -28,6 +29,7 @@ type ServiceOptions struct {
 	Layout           jj.WorkspaceLayout
 	Version          jj.Version
 	Runner           jj.Runner
+	ToolBinary       string
 	UserConfigRoot   string
 	WatchFunc        WatchFunc
 	SnapshotDebounce time.Duration
@@ -49,6 +51,9 @@ type Service struct {
 	cache      *LRUCache
 	watcher    *Watcher
 	writeQ     *writeQueue
+
+	bridgeMu  sync.Mutex
+	bridgeSrv *bridge.Server
 
 	stale atomic.Bool
 
@@ -238,6 +243,7 @@ func (s *Service) Close() {
 	s.streamMu.Unlock()
 
 	s.cancel()
+	s.closeBridge()
 	s.writeQ.close()
 	s.watcher.Close()
 }
@@ -625,6 +631,7 @@ type loggingRunner struct {
 var (
 	_ jj.Runner      = (*loggingRunner)(nil)
 	_ jj.StdinWriter = (*loggingRunner)(nil)
+	_ jj.EnvWriter   = (*loggingRunner)(nil)
 )
 
 func (l *loggingRunner) Read(ctx context.Context, args ...string) (jj.Result, error) {
@@ -652,6 +659,24 @@ func (l *loggingRunner) WriteStdin(ctx context.Context, stdin []byte, args ...st
 	res, err := sw.WriteStdin(ctx, stdin, args...)
 	l.record(start, res, err, true, args)
 	return res, err
+}
+
+func (l *loggingRunner) WriteEnv(ctx context.Context, stdin []byte, hasStdin bool, extraEnv []string, args ...string) (jj.Result, error) {
+	start := time.Now()
+	if ew, ok := l.inner.(jj.EnvWriter); ok {
+		res, err := ew.WriteEnv(ctx, stdin, hasStdin, extraEnv, args...)
+		l.record(start, res, err, true, args)
+		return res, err
+	}
+	if len(extraEnv) == 0 {
+		if hasStdin {
+			return l.WriteStdin(ctx, stdin, args...)
+		}
+		return l.Write(ctx, args...)
+	}
+	err := errors.New("repo: inner runner does not implement jj.EnvWriter")
+	l.record(start, jj.Result{}, err, true, args)
+	return jj.Result{}, err
 }
 
 func (l *loggingRunner) Stream(ctx context.Context, fn jj.StreamFunc, args ...string) (jj.Result, error) {

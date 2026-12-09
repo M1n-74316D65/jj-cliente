@@ -70,9 +70,47 @@ type Server struct {
 	closeOnce   sync.Once
 	closeErr    error
 
-	mu    sync.Mutex
-	conns map[net.Conn]struct{}
-	wg    sync.WaitGroup
+	mu     sync.Mutex
+	conns  map[net.Conn]struct{}
+	routes map[string]routeEntry
+	wg     sync.WaitGroup
+}
+
+type routeEntry struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	handle func(context.Context, Request) Response
+}
+
+// Register binds a per-request handler for reqID under a child context derived
+// from the server context. Calling the returned unregister function removes the
+// route and cancels that child context so any in-flight handler unblocks.
+func (s *Server) Register(reqID string, handle func(context.Context, Request) Response) (unregister func()) {
+	if s == nil || strings.TrimSpace(reqID) == "" || handle == nil {
+		return func() {}
+	}
+	routeCtx, routeCancel := context.WithCancel(s.ctx)
+	s.mu.Lock()
+	if s.routes == nil {
+		s.routes = make(map[string]routeEntry)
+	}
+	if prev, ok := s.routes[reqID]; ok && prev.cancel != nil {
+		prev.cancel()
+	}
+	s.routes[reqID] = routeEntry{
+		ctx:    routeCtx,
+		cancel: routeCancel,
+		handle: handle,
+	}
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		if cur, ok := s.routes[reqID]; ok && cur.ctx == routeCtx {
+			delete(s.routes, reqID)
+		}
+		s.mu.Unlock()
+		routeCancel()
+	}
 }
 
 // Listen starts a private token-authenticated bridge server using shortDir when its
@@ -87,7 +125,7 @@ func Listen(ctx context.Context, shortDir string, handle func(context.Context, R
 	}
 	if handle == nil {
 		handle = func(context.Context, Request) Response {
-			return Response{OK: false, Error: "bridge: no handler configured"}
+			return Response{OK: false, Error: "unknown request id"}
 		}
 	}
 
@@ -217,15 +255,29 @@ func (s *Server) handleConn(conn net.Conn) {
 		return
 	}
 
+	handlerCtx := s.ctx
+	handlerFn := s.handle
+	s.mu.Lock()
+	if entry, ok := s.routes[req.RequestID]; ok {
+		handlerCtx = entry.ctx
+		handlerFn = entry.handle
+	}
+	s.mu.Unlock()
+
+	if err := handlerCtx.Err(); err != nil {
+		writeJSONResponse(conn, Response{OK: false, Error: "bridge cancelled"})
+		return
+	}
+
 	respCh := make(chan Response, 1)
 	go func() {
-		respCh <- s.handle(s.ctx, req)
+		respCh <- handlerFn(handlerCtx, req)
 	}()
 
 	var resp Response
 	select {
 	case resp = <-respCh:
-	case <-s.ctx.Done():
+	case <-handlerCtx.Done():
 		timer := time.NewTimer(handlerCancelGrace)
 		select {
 		case resp = <-respCh:

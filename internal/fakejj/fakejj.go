@@ -248,6 +248,18 @@ func (r *Runner) WriteStdin(ctx context.Context, stdin []byte, args ...string) (
 	return jj.Result{}, fmt.Errorf("fakejj: unscripted WriteStdin(%v)", args)
 }
 
+var _ jj.EnvWriter = (*Runner)(nil)
+
+// WriteEnv records the command (via WriteStdin when hasStdin else Write), forwarding
+// through the fake runner queues and handlers.
+func (r *Runner) WriteEnv(ctx context.Context, stdin []byte, hasStdin bool, extraEnv []string, args ...string) (jj.Result, error) {
+	_ = extraEnv
+	if hasStdin {
+		return r.WriteStdin(ctx, stdin, args...)
+	}
+	return r.Write(ctx, args...)
+}
+
 // Stream records args and streams lines from the next queued Stream result or invokes OnStream.
 func (r *Runner) Stream(ctx context.Context, fn jj.StreamFunc, args ...string) (jj.Result, error) {
 	if r == nil {

@@ -18,6 +18,7 @@ type WriteOp struct {
 	Args       []string
 	Stdin      []byte
 	HasStdin   bool
+	Env        []string
 	AllowStale bool
 	Undoable   bool
 }
@@ -88,6 +89,9 @@ func (wq *writeQueue) submit(ctx context.Context, op WriteOp) <-chan WriteResult
 	opCopy.Args = append([]string(nil), op.Args...)
 	if op.HasStdin {
 		opCopy.Stdin = append([]byte(nil), op.Stdin...)
+	}
+	if len(op.Env) > 0 {
+		opCopy.Env = append([]string(nil), op.Env...)
 	}
 
 	wq.mu.Lock()
@@ -348,7 +352,15 @@ func (s *Service) executeWriteOp(opCtx context.Context, op WriteOp) WriteResult 
 		res jj.Result
 		err error
 	)
-	if op.HasStdin {
+	if len(op.Env) > 0 {
+		ew, ok := s.runner.(jj.EnvWriter)
+		if !ok {
+			s.syncMu.Unlock()
+			out.Err = errors.New("repo: configured runner does not support EnvWriter")
+			return out
+		}
+		res, err = ew.WriteEnv(runCtx, op.Stdin, op.HasStdin, op.Env, op.Args...)
+	} else if op.HasStdin {
 		sw, ok := s.runner.(jj.StdinWriter)
 		if !ok {
 			s.syncMu.Unlock()

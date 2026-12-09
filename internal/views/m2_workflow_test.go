@@ -342,7 +342,12 @@ func TestWorkspace_M2ScriptedWorkflowAndCommandLog(t *testing.T) {
 	t.Cleanup(tt.Close)
 
 	waitUI(t, tt, "initial revision loaded", func() bool {
-		return tt.HasExactText("initial") && model.SelectedCommitID.Peek() != ""
+		_, hasDesc := tt.Find("Revision description")
+		return tt.HasExactText("initial") &&
+			model.SelectedCommitID.Peek() != "" &&
+			!model.LoadingLog.Peek() &&
+			!model.LoadingRev.Peek() &&
+			hasDesc
 	})
 
 	writeCount := func(prefix string) int {
@@ -385,6 +390,11 @@ func TestWorkspace_M2ScriptedWorkflowAndCommandLog(t *testing.T) {
 	c3 := strings.Repeat("4", 40)
 
 	// 3. Drag-rebase c3 onto c1
+	waitUI(t, tt, "drag handles c3 and c1 visible", func() bool {
+		_, ok1 := tt.Find("Drag eeeeeeee")
+		_, ok2 := tt.Find("Drag cccccccc")
+		return ok1 && ok2
+	})
 	dragC3, ok := tt.Find("Drag eeeeeeee")
 	targetC1, ok2 := tt.Find("Drag cccccccc")
 	if !ok || !ok2 {
@@ -401,6 +411,11 @@ func TestWorkspace_M2ScriptedWorkflowAndCommandLog(t *testing.T) {
 	})
 
 	// 4. Alt-drag squash c2 into c1
+	waitUI(t, tt, "drag handles c2 and c1 visible", func() bool {
+		_, ok1 := tt.Find("Drag dddddddd")
+		_, ok2 := tt.Find("Drag cccccccc")
+		return ok1 && ok2
+	})
 	dragC2, ok := tt.Find("Drag dddddddd")
 	targetC1, ok2 = tt.Find("Drag cccccccc")
 	if !ok || !ok2 {
@@ -439,10 +454,15 @@ func TestWorkspace_M2ScriptedWorkflowAndCommandLog(t *testing.T) {
 		t.Fatalf("Click Create Bookmark: %v", err)
 	}
 	waitUI(t, tt, "bookmark create recorded", func() bool {
-		return tt.HasText("topic") && writeCount("bookmark") == 1
+		_, hasMove := tt.Find("Move topic")
+		return writeCount("bookmark") == 1 && !model.BookmarksState.Loading.Peek() && hasMove
 	})
 	model.SelectedCommitID.Set(baseID)
 	tt.Frame()
+	waitUI(t, tt, "Move topic ready for selected base", func() bool {
+		_, hasMove := tt.Find("Move topic")
+		return !model.BookmarksState.Loading.Peek() && hasMove
+	})
 	if err := tt.Click("Move topic"); err != nil {
 		t.Fatalf("Click Move topic: %v", err)
 	}
@@ -450,7 +470,7 @@ func TestWorkspace_M2ScriptedWorkflowAndCommandLog(t *testing.T) {
 		t.Fatalf("Click Confirm Move: %v", err)
 	}
 	waitUI(t, tt, "bookmark move recorded", func() bool {
-		return writeCount("bookmark") == 2
+		return writeCount("bookmark") == 2 && !model.BookmarksState.Loading.Peek()
 	})
 
 	// 6. Switch to Log, inject divergence on c3, open Divergence modal, Converge
@@ -479,15 +499,21 @@ func TestWorkspace_M2ScriptedWorkflowAndCommandLog(t *testing.T) {
 	if err := tt.Click("Undo"); err != nil {
 		t.Fatalf("Click Undo 1: %v", err)
 	}
-	waitUI(t, tt, "undo 1 completed", func() bool { return writeCount("undo") == 1 })
+	waitUI(t, tt, "undo 1 completed", func() bool {
+		return writeCount("undo") == 1 && !model.LoadingLog.Peek() && !model.LoadingRev.Peek()
+	})
 	if err := tt.Click("Undo"); err != nil {
 		t.Fatalf("Click Undo 2: %v", err)
 	}
-	waitUI(t, tt, "undo 2 completed", func() bool { return writeCount("undo") == 2 })
+	waitUI(t, tt, "undo 2 completed", func() bool {
+		return writeCount("undo") == 2 && !model.LoadingLog.Peek() && !model.LoadingRev.Peek()
+	})
 	if err := tt.Click("Redo"); err != nil {
 		t.Fatalf("Click Redo: %v", err)
 	}
-	waitUI(t, tt, "redo completed", func() bool { return writeCount("redo") == 1 })
+	waitUI(t, tt, "redo completed", func() bool {
+		return writeCount("redo") == 1 && !model.LoadingLog.Peek() && !model.LoadingRev.Peek()
+	})
 
 	// Assert Command Log contains the literal jj write argvs in exact order.
 	var writeCmds [][]string
