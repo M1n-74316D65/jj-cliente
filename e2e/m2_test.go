@@ -3,6 +3,7 @@ package e2e_test
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -852,4 +853,483 @@ func TestE2E_M2_StaleSecondaryWorkspaceUpdate(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("expected recovered ws2 description; cmds=%+v", m.CmdEntries.Peek())
+}
+
+func TestE2E_M2_FullWorkflowAndReviewFocus(t *testing.T) {
+	jjBin, gitBin := requireJJAndGit(t)
+
+	t.Run("scripted_workflow_and_command_log", func(t *testing.T) {
+		tmpRoot := shortTempDir(t)
+		setupIsolatedJJEnv(t, tmpRoot)
+
+		dir := filepath.Join(tmpRoot, "wf-repo")
+		initColocatedJJ(t, jjBin, dir)
+		mustWriteFile(t, filepath.Join(dir, "seed.txt"), "seed\n")
+		runRawJJ(t, jjBin, dir, "status")
+
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		runner := &jj.ExecRunner{Bin: jjBin, Repo: dir, GitBin: gitBin}
+		verOut, err := runner.Read(ctx, "--version")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ver, err := jj.ParseVersion(string(verOut.Stdout))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws, err := jj.ResolveWorkspace(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		prefs := app.NewAppPrefs(app.NewMemoryPrefsStore())
+		svc := repo.NewService(repo.ServiceOptions{
+			Layout:  ws,
+			Version: ver,
+			Runner:  runner,
+		})
+		m := workspace.NewModel(svc, prefs, nil)
+		t.Cleanup(func() {
+			m.Close()
+			svc.Close()
+		})
+
+		tt := ui.NewTester(m.View, 1280, 900)
+		t.Cleanup(tt.Close)
+
+		baseID := strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--no-graph", "-r", "@", "-T", "commit_id"))
+		m.Refresh()
+		waitLogReady(t, tt, m, baseID)
+
+		writeCmds := func() [][]string {
+			var out [][]string
+			for _, e := range m.CmdEntries.Peek() {
+				if e.IsWrite {
+					out = append(out, stripJJGlobalFlags(e.Args))
+				}
+			}
+			return out
+		}
+		countWrite := func(first string) int {
+			n := 0
+			for _, args := range writeCmds() {
+				if len(args) > 0 && args[0] == first {
+					n++
+				}
+			}
+			return n
+		}
+		waitWrite := func(desc, first string, want int) {
+			t.Helper()
+			deadline := time.Now().Add(8 * time.Second)
+			for time.Now().Before(deadline) {
+				tt.Frame()
+				if countWrite(first) >= want && !m.LoadingLog.Peek() && !m.LoadingRev.Peek() {
+					return
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+			t.Fatalf("timed out waiting for %s (%s >= %d); cmds=%v", desc, first, want, writeCmds())
+		}
+
+		wcCommitInModel := func() string {
+			for _, r := range m.RawRows.Peek() {
+				if r.WC {
+					return r.CommitID
+				}
+			}
+			return ""
+		}
+
+		// 1. Describe @ with multiline + literal "JJ:" line + CRLF (Review Focus #5).
+		if err := tt.Focus("Revision description"); err != nil {
+			t.Fatalf("Focus Revision description: %v", err)
+		}
+		prevBase := baseID
+		m.DescribeState.DraftText.Set("feat: headline\r\nJJ: keep literal line\r\nbody line 2\r\n")
+		tt.Frame()
+		if err := tt.Click("Describe (⌘S)"); err != nil {
+			t.Fatalf("Click Describe: %v", err)
+		}
+		waitWrite("describe", "describe", 1)
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			curWC := wcCommitInModel()
+			if curWC != "" && curWC != prevBase && !m.LoadingLog.Peek() && !m.LoadingRev.Peek() {
+				baseID = curWC
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if baseID == prevBase {
+			baseID = strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--ignore-working-copy", "--no-graph", "-r", `description(substring:"feat: headline")`, "-T", "commit_id"))
+		}
+		waitLogReady(t, tt, m, baseID)
+		gotDesc := runRawJJ(t, jjBin, dir, "log", "--ignore-working-copy", "--no-graph", "-r", baseID, "-T", "description")
+		if !strings.Contains(gotDesc, "JJ: keep literal line") {
+			t.Fatalf("expected JJ: literal line preserved, got %q", gotDesc)
+		}
+
+		// 2. New x3 via key 'n' on Revisions list.
+		pressNew := func(parentID string, n int) string {
+			waitLogReady(t, tt, m, parentID)
+			m.SelectedCommitID.Set(parentID)
+			tt.Frame()
+			if err := tt.Focus("Revisions"); err != nil {
+				t.Fatalf("Focus Revisions (%d): %v", n, err)
+			}
+			beforeWC := wcCommitInModel()
+			tt.Key(0, ui.KeyN)
+			waitWrite("new", "new", n)
+			var wcID string
+			dl := time.Now().Add(5 * time.Second)
+			for time.Now().Before(dl) {
+				tt.Frame()
+				curWC := wcCommitInModel()
+				if curWC != "" && curWC != beforeWC && !m.LoadingLog.Peek() && !m.LoadingRev.Peek() {
+					wcID = curWC
+					break
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+			if wcID == "" {
+				t.Fatalf("timed out waiting for new WC commit after new #%d; rows=%v", n, len(m.RawRows.Peek()))
+			}
+			waitLogReady(t, tt, m, wcID)
+			return wcID
+		}
+		_ = pressNew(baseID, 1) // c1 on base
+		mustWriteFile(t, filepath.Join(dir, "file1.txt"), "c1\n")
+		runRawJJ(t, jjBin, dir, "status")
+		c1 := strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "commit_id"))
+
+		_ = pressNew(baseID, 2) // c2 on base
+		mustWriteFile(t, filepath.Join(dir, "file2.txt"), "c2\n")
+		runRawJJ(t, jjBin, dir, "status")
+		c2 := strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "commit_id"))
+		m.Refresh()
+
+		c3 := pressNew(c2, 3) // c3 on snapshotted c2
+		mustWriteFile(t, filepath.Join(dir, "file3.txt"), "c3\n")
+		runRawJJ(t, jjBin, dir, "status")
+		c3 = strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "commit_id"))
+
+		// 3. Drag-rebase c3 onto c1.
+		m.Refresh()
+		waitLogReady(t, tt, m, baseID, c1, c2, c3)
+		m.SelectedSet.Clear()
+		tt.Frame()
+
+		dragC3, ok1 := tt.Find("Drag " + changeShortForCommit(m.RawRows.Peek(), c3))
+		targetC1, ok2 := tt.Find("Drag " + changeShortForCommit(m.RawRows.Peek(), c1))
+		if !ok1 || !ok2 {
+			t.Fatalf("drag handles not found for rebase (c3=%v c1=%v)", ok1, ok2)
+		}
+		from := dragC3.Center()
+		to := ui.Point{X: targetC1.X + 120, Y: targetC1.Center().Y}
+		tt.PressButton(from, 0, 1)
+		tt.MoveTo(ui.Point{X: from.X + 16, Y: from.Y + 4})
+		tt.MoveTo(to)
+		tt.ReleaseButton(to, 0)
+		waitWrite("rebase", "rebase", 1)
+
+		// 4. Alt-drag squash c2 into c1.
+		newC3 := strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--no-graph", "-r", "@", "-T", "commit_id"))
+		m.Refresh()
+		waitLogReady(t, tt, m, baseID, c1, c2, newC3)
+		m.SelectedSet.Clear()
+		tt.Frame()
+
+		dragC2, ok1 := tt.Find("Drag " + changeShortForCommit(m.RawRows.Peek(), c2))
+		targetC1, ok2 = tt.Find("Drag " + changeShortForCommit(m.RawRows.Peek(), c1))
+		if !ok1 || !ok2 {
+			t.Fatalf("drag handles not found for squash (c2=%v c1=%v)", ok1, ok2)
+		}
+		tt.HoldModifiers(ui.Alt)
+		from = dragC2.Center()
+		to = ui.Point{X: targetC1.X + 120, Y: targetC1.Center().Y}
+		tt.PressButton(from, 0, 1)
+		tt.MoveTo(ui.Point{X: from.X + 16, Y: from.Y + 4})
+		tt.MoveTo(to)
+		tt.ReleaseButton(to, 0)
+		tt.HoldModifiers(0)
+		waitUIE2E(t, tt, "squash confirmation dialog", func() bool {
+			return tt.HasExactText("Confirm Drop")
+		})
+		if err := tt.Click("Confirm Drop"); err != nil {
+			t.Fatalf("Click Confirm Drop: %v", err)
+		}
+		waitWrite("squash", "squash", 1)
+
+		// 5. Bookmark create at baseID, then move to newC1 (@-).
+		newC1 := strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--no-graph", "-r", "@-", "-T", "commit_id"))
+		m.Refresh()
+		waitLogReady(t, tt, m, baseID, newC1)
+		m.SelectedCommitID.Set(baseID)
+		tt.Frame()
+		if err := tt.Click("Bookmarks"); err != nil {
+			t.Fatalf("Click Bookmarks: %v", err)
+		}
+		if err := tt.Focus("New bookmark name"); err != nil {
+			t.Fatalf("Focus New bookmark name: %v", err)
+		}
+		tt.Type("topic")
+		if err := tt.Click("Create Bookmark"); err != nil {
+			t.Fatalf("Click Create Bookmark: %v", err)
+		}
+		waitWrite("bookmark create", "bookmark", 1)
+
+		m.SelectedCommitID.Set(newC1)
+		tt.Frame()
+		waitUIE2E(t, tt, "Move topic visible", func() bool {
+			return tt.HasExactText("Move topic")
+		})
+		if err := tt.Click("Move topic"); err != nil {
+			t.Fatalf("Click Move topic: %v", err)
+		}
+		if err := tt.Click("Confirm Move"); err != nil {
+			t.Fatalf("Click Confirm Move: %v", err)
+		}
+		waitWrite("bookmark move", "bookmark", 2)
+
+		// 6. Create identical-tree divergence (Review Focus #4) and converge via Divergence modal.
+		if err := tt.Click("Log"); err != nil {
+			t.Fatalf("Click Log: %v", err)
+		}
+		divChg := strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--no-graph", "-r", "@", "-T", "change_id"))
+		divOp := strings.TrimSpace(runRawJJ(t, jjBin, dir, "op", "log", "--no-graph", "-n", "1", "-T", "id"))
+		runRawJJ(t, jjBin, dir, "describe", "-r", "@", "-m", "div-copy-1")
+		runRawJJ(t, jjBin, dir, "--at-op", divOp, "describe", "-r", "@", "-m", "div-copy-2")
+		runRawJJ(t, jjBin, dir, "status")
+
+		m.Refresh()
+		waitLogReady(t, tt, m)
+		waitUIE2E(t, tt, "divergent pill visible", func() bool {
+			return tt.HasExactText("divergent")
+		})
+		if err := tt.Click("divergent"); err != nil {
+			t.Fatalf("Click divergent pill: %v", err)
+		}
+		waitUIE2E(t, tt, "identical-tree interdiff and Converge button", func() bool {
+			if !tt.HasExactText("Converge") || m.DivergenceState.Loading.Peek() || m.DivergenceState.LoadingDiff.Peek() {
+				return false
+			}
+			files := m.DivergenceState.InterdiffFiles.Peek()
+			return len(files) == 0 || (len(files) == 1 && files[0].DisplayPath() == "JJ-COMMIT-DESCRIPTION")
+		})
+		if err := tt.Click("Converge"); err != nil {
+			t.Fatalf("Click Converge: %v", err)
+		}
+		waitWrite("converge", "converge", 1)
+
+		// 7. Undo x2 -> Redo.
+		if err := tt.Click("Undo"); err != nil {
+			t.Fatalf("Click Undo 1: %v", err)
+		}
+		waitWrite("undo 1", "undo", 1)
+		if err := tt.Click("Undo"); err != nil {
+			t.Fatalf("Click Undo 2: %v", err)
+		}
+		waitWrite("undo 2", "undo", 2)
+		if err := tt.Click("Redo"); err != nil {
+			t.Fatalf("Click Redo: %v", err)
+		}
+		waitWrite("redo", "redo", 1)
+
+		// Assert Command Log contains the literal write argvs in exact order.
+		gotWrites := writeCmds()
+		wantSeq := [][]string{
+			{"describe", "-r"},
+			{"new"},
+			{"new"},
+			{"new"},
+			{"rebase", "-r", c3, "-o", c1},
+			{"squash", "-f", c2, "-t", c1, "-u"},
+			{"bookmark", "create", "-r", baseID, "--", "topic"},
+			{"bookmark", "move", "-t", newC1, "--", "topic"},
+			{"converge", "-r", "change_id(" + divChg + ")", "--no-interactive"},
+			{"undo"},
+			{"undo"},
+			{"redo"},
+		}
+		if len(gotWrites) != len(wantSeq) {
+			t.Fatalf("write commands count = %d, want %d\ngot:  %v\nwant: %v", len(gotWrites), len(wantSeq), gotWrites, wantSeq)
+		}
+		for i, want := range wantSeq {
+			if i == 0 {
+				if len(gotWrites[i]) < 4 || gotWrites[i][0] != "describe" || gotWrites[i][len(gotWrites[i])-1] != "--stdin" {
+					t.Fatalf("cmd[0] = %v, want describe -r ... --stdin", gotWrites[i])
+				}
+				continue
+			}
+			if want[0] == "new" {
+				if len(gotWrites[i]) < 1 || gotWrites[i][0] != "new" {
+					t.Fatalf("cmd[%d] = %v, want new ...", i, gotWrites[i])
+				}
+				continue
+			}
+			if !slices.Equal(gotWrites[i], want) {
+				t.Fatalf("cmd[%d] = %v, want %v", i, gotWrites[i], want)
+			}
+		}
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("untracked UI elements: %v", u)
+		}
+	})
+
+	t.Run("review_focus_1_empty_repo", func(t *testing.T) {
+		tmpRoot := shortTempDir(t)
+		setupIsolatedJJEnv(t, tmpRoot)
+		emptyDir := filepath.Join(tmpRoot, "empty")
+		initColocatedJJ(t, jjBin, emptyDir)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		runner := &jj.ExecRunner{Bin: jjBin, Repo: emptyDir}
+		verOut, err := runner.Read(ctx, "--version")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ver, err := jj.ParseVersion(string(verOut.Stdout))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws, err := jj.ResolveWorkspace(emptyDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prefs := app.NewAppPrefs(app.NewMemoryPrefsStore())
+		svc := repo.NewService(repo.ServiceOptions{Layout: ws, Version: ver, Runner: runner})
+		m := workspace.NewModel(svc, prefs, nil)
+		t.Cleanup(func() {
+			m.Close()
+			svc.Close()
+		})
+		tt := ui.NewTester(m.View, 1100, 700)
+		t.Cleanup(tt.Close)
+
+		m.Refresh()
+		waitLogReady(t, tt, m)
+		if !tt.HasExactText("root") || !tt.HasExactText("@") {
+			t.Fatalf("expected root and @ in empty repo, texts=%v", tt.Texts())
+		}
+		if tt.HasExactText("Drag zzzzzzzz") {
+			t.Fatalf("root row must not display a drag handle")
+		}
+		if err := tt.RightClick("root"); err != nil {
+			t.Fatalf("right-click root: %v", err)
+		}
+		if err := tt.ChooseMenuItem("Abandon"); err == nil {
+			t.Fatalf("expected Abandon on root to be disabled")
+		}
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("untracked UI elements: %v", u)
+		}
+	})
+
+	t.Run("review_focus_7_external_git_commit", func(t *testing.T) {
+		tmpRoot := shortTempDir(t)
+		setupIsolatedJJEnv(t, tmpRoot)
+		gitDir := filepath.Join(tmpRoot, "colocated")
+		initColocatedJJ(t, jjBin, gitDir)
+		mustWriteFile(t, filepath.Join(gitDir, "init.txt"), "init\n")
+		runRawJJ(t, jjBin, gitDir, "commit", "-m", "initial jj")
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		runner := &jj.ExecRunner{Bin: jjBin, Repo: gitDir, GitBin: gitBin}
+		verOut, err := runner.Read(ctx, "--version")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ver, err := jj.ParseVersion(string(verOut.Stdout))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws, err := jj.ResolveWorkspace(gitDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prefs := app.NewAppPrefs(app.NewMemoryPrefsStore())
+		var m *workspace.Model
+		svc := repo.NewService(repo.ServiceOptions{
+			Layout:           ws,
+			Version:          ver,
+			Runner:           runner,
+			SnapshotDebounce: 10 * time.Millisecond,
+			OnRepoChanged: func(repo.ChangeKind) {
+				if m != nil {
+					m.NotifyRepoChanged()
+				}
+			},
+		})
+		m = workspace.NewModel(svc, prefs, nil)
+		if err := svc.StartWatching(); err != nil {
+			t.Fatalf("StartWatching: %v", err)
+		}
+		t.Cleanup(func() {
+			m.Close()
+			svc.Close()
+		})
+
+		tt := ui.NewTester(m.View, 1100, 700)
+		t.Cleanup(tt.Close)
+
+		m.Refresh()
+		waitLogReady(t, tt, m)
+
+		// Perform an external `git commit` outside jj-cliente.
+		mustWriteFile(t, filepath.Join(gitDir, "ext.txt"), "external\n")
+		runGit(t, gitBin, gitDir, "add", "ext.txt")
+		runGit(t, gitBin, gitDir, "commit", "-m", "external git commit")
+
+		deadline := time.Now().Add(6 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if tt.HasText("external git commit") {
+				if u := tt.Untracked(); len(u) > 0 {
+					t.Fatalf("untracked UI elements: %v", u)
+				}
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("expected colocated watcher/import to surface external git commit; texts=%v", tt.Texts())
+	})
+}
+
+func waitUIE2E(t *testing.T, tt *ui.Tester, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if cond() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s; texts=%v", desc, tt.Texts())
+}
+
+func stripJJGlobalFlags(args []string) []string {
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		if a == "--no-pager" || strings.HasPrefix(a, "--color=") {
+			i++
+			continue
+		}
+		if (a == "-R" || a == "--config" || a == "--at-op") && i+1 < len(args) {
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(a, "--config=") || strings.HasPrefix(a, "--at-op=") {
+			i++
+			continue
+		}
+		break
+	}
+	return slices.Clone(args[i:])
 }
