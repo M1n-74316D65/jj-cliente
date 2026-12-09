@@ -92,23 +92,23 @@ func TestService_LoadRevision_PreFlightAndGating(t *testing.T) {
 				rev := args[3]
 				path := args[len(args)-1]
 				switch {
-				case rev == commitID && path == "added.txt":
+				case rev == commitID && path == jj.FilesetRootFile("added.txt"):
 					return jj.Result{Stdout: []byte("hello\n")}, nil
-				case rev == parentID && path == "removed.txt":
+				case rev == parentID && path == jj.FilesetRootFile("removed.txt"):
 					return jj.Result{Stdout: []byte("bye\n")}, nil
-				case rev == parentID && path == "oldname.txt":
+				case rev == parentID && path == jj.FilesetRootFile("oldname.txt"):
 					return jj.Result{Stdout: []byte("old line\n")}, nil
-				case rev == commitID && path == "newname.txt":
+				case rev == commitID && path == jj.FilesetRootFile("newname.txt"):
 					return jj.Result{Stdout: []byte("new line\n")}, nil
-				case rev == parentID && path == "exec.sh":
+				case rev == parentID && path == jj.FilesetRootFile("exec.sh"):
 					return jj.Result{Stdout: []byte("#!/bin/sh\n")}, nil
-				case rev == commitID && path == "exec.sh":
+				case rev == commitID && path == jj.FilesetRootFile("exec.sh"):
 					return jj.Result{Stdout: []byte("#!/bin/sh\n")}, nil
-				case rev == parentID && path == "invalidutf8.txt":
+				case rev == parentID && path == jj.FilesetRootFile("invalidutf8.txt"):
 					return jj.Result{Stdout: []byte("ok\n")}, nil
-				case rev == commitID && path == "invalidutf8.txt":
+				case rev == commitID && path == jj.FilesetRootFile("invalidutf8.txt"):
 					return jj.Result{Stdout: []byte{0xff, 0xfe, '\n'}}, nil
-				case rev == commitID && path == "huge.txt":
+				case rev == commitID && path == jj.FilesetRootFile("huge.txt"):
 					return jj.Result{Stdout: []byte(hugeText)}, nil
 				}
 				return jj.Result{}, fmt.Errorf("unexpected file show %v", args)

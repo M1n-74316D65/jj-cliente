@@ -16,7 +16,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/M1n-74316D65/jj-cliente/internal/app"
 	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/start"
 )
 
 func writeFakeJJForCLITest(t *testing.T, dir, versionLine string) string {
@@ -349,17 +351,20 @@ func TestRunCLI_VersionAndToolDispatch(t *testing.T) {
 	})
 }
 
-func TestSmokeView_Tester(t *testing.T) {
-	tt := ui.NewTester(smokeView("jj 0.48.0"), 640, 420)
+func TestStartView_Tester(t *testing.T) {
+	m := newStartViewModel(guiLaunchConfig{
+		JJStatus: "jj 0.48.0",
+		JJOK:     true,
+	}, nil, &app.FakeFolderPicker{})
+	tt := ui.NewTester(func() { start.View(m) }, 760, 580)
 	t.Cleanup(tt.Close)
 
-	if !tt.HasExactText("jj-cliente") {
-		t.Fatalf("smokeView texts %q missing exact %q", tt.Texts(), "jj-cliente")
-	}
-	if !tt.HasExactText("jj 0.48.0") {
-		t.Fatalf("smokeView texts %q missing exact %q", tt.Texts(), "jj 0.48.0")
+	for _, want := range []string{"jj-cliente", "jj 0.48.0", "Open Repository…", "RECENT REPOSITORIES"} {
+		if !tt.HasExactText(want) {
+			t.Fatalf("start view texts %q missing exact %q", tt.Texts(), want)
+		}
 	}
 	if u := tt.Untracked(); len(u) != 0 {
-		t.Fatalf("smokeView reported untracked signal reads: %v", u)
+		t.Fatalf("start view reported untracked signal reads: %v", u)
 	}
 }

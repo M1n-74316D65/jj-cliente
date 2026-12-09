@@ -94,6 +94,11 @@ func (r *ExecRunner) Stream(ctx context.Context, fn StreamFunc, args ...string) 
 	cmdStr := formatCommand(r.Bin, fullArgs)
 	cmd := exec.Command(r.Bin, fullArgs...)
 	prepareCmd(cmd)
+	if strings.TrimSpace(r.Repo) != "" {
+		if info, statErr := os.Stat(r.Repo); statErr == nil && info.IsDir() {
+			cmd.Dir = r.Repo
+		}
+	}
 	if len(r.ExtraEnv) > 0 {
 		cmd.Env = mergeEnv(os.Environ(), r.ExtraEnv)
 	}
@@ -194,6 +199,11 @@ func (r *ExecRunner) runBuffered(ctx context.Context, ignoreWorkingCopy bool, ar
 	cmdStr := formatCommand(r.Bin, fullArgs)
 	cmd := exec.Command(r.Bin, fullArgs...)
 	prepareCmd(cmd)
+	if strings.TrimSpace(r.Repo) != "" {
+		if info, statErr := os.Stat(r.Repo); statErr == nil && info.IsDir() {
+			cmd.Dir = r.Repo
+		}
+	}
 	if len(r.ExtraEnv) > 0 {
 		cmd.Env = mergeEnv(os.Environ(), r.ExtraEnv)
 	}

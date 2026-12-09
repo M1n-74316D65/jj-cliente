@@ -43,12 +43,22 @@ func FilesArgs(commitID, template string) []string {
 	return args
 }
 
+// FilesetRootFile formats a repo-relative path as a jj fileset expression
+// (`root-file:"..."`) so paths with colons, leading dashes, spaces, or quotes
+// are unambiguously anchored to the repository root regardless of CWD.
+func FilesetRootFile(path string) string {
+	replacer := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	return `root-file:"` + replacer.Replace(path) + `"`
+}
+
 // DiffGitArgs builds `jj diff --git -r <commitID>` arguments, optionally scoped to paths.
 func DiffGitArgs(commitID string, paths ...string) []string {
 	args := []string{"diff", "--git", "-r", commitID}
 	if len(paths) > 0 {
 		args = append(args, "--")
-		args = append(args, paths...)
+		for _, p := range paths {
+			args = append(args, FilesetRootFile(p))
+		}
 	}
 	return args
 }
@@ -59,14 +69,16 @@ func DiffRangeArgs(fromRev, toRev string, paths ...string) []string {
 	args := []string{"diff", "--git", "--from", fromRev, "--to", toRev}
 	if len(paths) > 0 {
 		args = append(args, "--")
-		args = append(args, paths...)
+		for _, p := range paths {
+			args = append(args, FilesetRootFile(p))
+		}
 	}
 	return args
 }
 
-// FileShowArgs builds `jj file show -r <rev> <path>` arguments.
+// FileShowArgs builds `jj file show -r <rev> -- root-file:"<path>"` arguments.
 func FileShowArgs(rev, path string) []string {
-	return []string{"file", "show", "-r", rev, "--", path}
+	return []string{"file", "show", "-r", rev, "--", FilesetRootFile(path)}
 }
 
 // CurrentOpIDArgs builds `jj op log --no-graph -n 1 -T id` arguments.

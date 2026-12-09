@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
 
 	"github.com/M1n-74316D65/jj-cliente/internal/app"
 	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
@@ -23,21 +21,18 @@ const (
 )
 
 type guiLaunchConfig struct {
-	Args     []string
-	Env      []string
-	UserPATH string
-	RepoPath string
-	JJBin    string
-	JJStatus string
+	Args      []string
+	Env       []string
+	UserPATH  string
+	RepoPath  string
+	JJBin     string
+	JJVersion jj.Version
+	JJOK      bool
+	JJStatus  string
+	GitBin    string
 }
 
 var startGUIFunc = runMyGoWindow
-
-var (
-	smokePageStyle   = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(24))
-	smokeTitleStyle  = s.Of(s.FontSize(24), s.FontWeight(s.Bold))
-	smokeStatusStyle = s.TextColor(s.Palette.TextMuted)
-)
 
 func main() {
 	os.Exit(runCLI(os.Args[1:], os.Environ(), os.Stdout, os.Stderr))
@@ -47,15 +42,6 @@ func main() {
 // variables removed so GUI mode never behaves as a subprocess tool shim.
 func prepareGUIEnv(env []string) []string {
 	return bridge.StripEnv(env)
-}
-
-func smokeView(jjStatus string) func() {
-	return func() {
-		ui.Column().Style(smokePageStyle).Children(func() {
-			ui.Text("jj-cliente").Style(smokeTitleStyle)
-			ui.Text(jjStatus).Style(smokeStatusStyle)
-		})
-	}
 }
 
 func runCLI(args []string, env []string, stdout, stderr io.Writer) int {
@@ -84,7 +70,8 @@ func runCLI(args []string, env []string, stdout, stderr io.Writer) int {
 
 	cleanEnv := prepareGUIEnv(env)
 	userPATH := app.ResolveUserPATH(cleanEnv)
-	jjBin, jjStatus := resolveJJStatus(userPATH)
+	jjBin, jjVer, jjOK, jjStatus := resolveJJEnv(userPATH)
+	gitBin, _ := app.FindGitBinary(userPATH)
 
 	var repoPath string
 	for _, a := range args {
@@ -95,12 +82,15 @@ func runCLI(args []string, env []string, stdout, stderr io.Writer) int {
 	}
 
 	return startGUIFunc(guiLaunchConfig{
-		Args:     append([]string(nil), args...),
-		Env:      cleanEnv,
-		UserPATH: userPATH,
-		RepoPath: repoPath,
-		JJBin:    jjBin,
-		JJStatus: jjStatus,
+		Args:      append([]string(nil), args...),
+		Env:       cleanEnv,
+		UserPATH:  userPATH,
+		RepoPath:  repoPath,
+		JJBin:     jjBin,
+		JJVersion: jjVer,
+		JJOK:      jjOK,
+		JJStatus:  jjStatus,
+		GitBin:    gitBin,
 	}, stderr)
 }
 
@@ -144,18 +134,23 @@ func dispatchJJTool(kind string, toolArgs []string, stdout, stderr io.Writer) in
 }
 
 func resolveJJStatus(userPATH string) (jjBin string, status string) {
+	jjBin, _, _, status = resolveJJEnv(userPATH)
+	return jjBin, status
+}
+
+func resolveJJEnv(userPATH string) (jjBin string, ver jj.Version, ok bool, status string) {
 	jjBin, err := app.FindJJBinary(userPATH)
 	if err != nil {
-		return "", "jj not found"
+		return "", jj.Version{}, false, "jj not found"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), jjVersionTimeout)
 	defer cancel()
 
-	ver, err := jj.CheckBinaryVersion(ctx, jjBin)
+	ver, err = jj.CheckBinaryVersion(ctx, jjBin)
 	if err != nil {
-		return jjBin, fmt.Sprintf("jj unavailable: %v", err)
+		return jjBin, jj.Version{}, false, fmt.Sprintf("jj unavailable: %v", err)
 	}
-	return jjBin, "jj " + ver.String()
+	return jjBin, ver, true, "jj " + ver.String()
 }
 
 func sanitizeProcessEnvForGUI(userPATH string) {
@@ -177,16 +172,40 @@ func runMyGoWindow(cfg guiLaunchConfig, stderr io.Writer) int {
 	sanitizeProcessEnvForGUI(cfg.UserPATH)
 	mygo.App.SetName("jj-cliente")
 	mygo.App.SetVersion("0.1.0")
-	mygo.App.WhenReady(func() {
-		mygo.NewWindow(mygo.WindowOptions{
-			Title:     "jj-cliente",
-			Width:     640,
-			Height:    420,
-			MinWidth:  400,
-			MinHeight: 280,
-			Content:   ui.View(smokeView(cfg.JJStatus)),
-		})
+	if !mygo.App.RequestSingleInstanceLock() {
+		return 0
+	}
+
+	prefs := app.NewAppPrefs(app.MyGoPrefsStore{})
+	userCfgRoot := jj.DefaultUserConfigRoot(cfg.Env)
+	host := newMyGoHost(cfg, userCfgRoot)
+	mgr := app.NewWindowManager(app.WindowManagerConfig{
+		Prefs:          prefs,
+		Host:           host,
+		UserConfigRoot: userCfgRoot,
 	})
+
+	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
+		dec := mgr.HandleSecondInstance(args, workingDir)
+		if dec.NeedsTrust {
+			host.ShowTrustPrompt(mgr, dec.Report)
+		} else if dec.Err != nil {
+			host.ShowStartError(mgr, dec.Err.Error())
+		}
+	})
+
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		mgr.SetQuitting(true)
+	})
+
+	mygo.App.WhenReady(func() {
+		if cfg.RepoPath != "" {
+			host.RequestOpenRepo(mgr, cfg.RepoPath)
+		} else {
+			mgr.OpenStartScreen()
+		}
+	})
+
 	if err := mygo.App.Run(); err != nil {
 		_, _ = fmt.Fprintf(stderr, "jj-cliente: %v\n", err)
 		return 1

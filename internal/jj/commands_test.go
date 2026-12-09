@@ -38,14 +38,17 @@ func TestCommandBuilders(t *testing.T) {
 		if got, want := jj.DiffGitArgs("abc123"), []string{"diff", "--git", "-r", "abc123"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("DiffGitArgs = %v, want %v", got, want)
 		}
-		if got, want := jj.DiffGitArgs("abc123", "dir/a.txt", "b.txt"), []string{"diff", "--git", "-r", "abc123", "--", "dir/a.txt", "b.txt"}; !reflect.DeepEqual(got, want) {
+		if got, want := jj.DiffGitArgs("abc123", "dir/a.txt", "b.txt"), []string{"diff", "--git", "-r", "abc123", "--", jj.FilesetRootFile("dir/a.txt"), jj.FilesetRootFile("b.txt")}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("DiffGitArgs(paths) = %v, want %v", got, want)
 		}
-		if got, want := jj.DiffRangeArgs("aaa", "bbb", "x.go"), []string{"diff", "--git", "--from", "aaa", "--to", "bbb", "--", "x.go"}; !reflect.DeepEqual(got, want) {
+		if got, want := jj.DiffRangeArgs("aaa", "bbb", "x.go"), []string{"diff", "--git", "--from", "aaa", "--to", "bbb", "--", jj.FilesetRootFile("x.go")}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("DiffRangeArgs = %v, want %v", got, want)
 		}
-		if got, want := jj.FileShowArgs("abc", "-leading-dash.txt"), []string{"file", "show", "-r", "abc", "--", "-leading-dash.txt"}; !reflect.DeepEqual(got, want) {
+		if got, want := jj.FileShowArgs("abc", "-leading-dash.txt"), []string{"file", "show", "-r", "abc", "--", `root-file:"-leading-dash.txt"`}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("FileShowArgs = %v, want %v", got, want)
+		}
+		if got, want := jj.FilesetRootFile(`a"b\c.txt`), `root-file:"a\"b\\c.txt"`; got != want {
+			t.Fatalf("FilesetRootFile escape = %q, want %q", got, want)
 		}
 		if got, want := jj.CurrentOpIDArgs(), []string{"op", "log", "--no-graph", "-n", "1", "-T", "id"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("CurrentOpIDArgs = %v, want %v", got, want)

@@ -571,12 +571,12 @@ func TestWorkspace_PreFlightDiffCardsLayoutToggleAndSnapshotWarning(t *testing.T
 				rev := argAfter(args, "-r")
 				p := args[len(args)-1]
 				switch p {
-				case "main.go":
+				case jj.FilesetRootFile("main.go"):
 					if rev == parentID {
 						return jj.Result{Stdout: []byte("package old\n")}, nil
 					}
 					return jj.Result{Stdout: []byte("package main\n")}, nil
-				case "huge.txt":
+				case jj.FilesetRootFile("huge.txt"):
 					if rev == parentID {
 						return jj.Result{Stdout: []byte("small\n")}, nil
 					}
