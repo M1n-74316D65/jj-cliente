@@ -1,0 +1,407 @@
+// Package bookmarks renders the Bookmarks sidebar tab displaying local and
+// remote bookmarks, ahead/tracking badges, CRUD actions, draggable bookmark
+// handles, and a multi-target conflict resolution picker (`name??`).
+package bookmarks
+
+import (
+	"fmt"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/M1n-74316D65/jj-cliente/internal/jj"
+	"github.com/M1n-74316D65/jj-cliente/internal/theme"
+)
+
+// DragPayload carries a local bookmark name when dragged onto a commit row to
+// move the bookmark (`jj bookmark move -t <commitID> -- <name>`).
+type DragPayload struct {
+	Name string
+}
+
+// State holds reactive bookmark list state and user action callbacks.
+type State struct {
+	Bookmarks        *ui.Signal[[]jj.BookmarkRef]
+	SelectedCommitID *ui.Signal[string]
+	ShowGitRemote    *ui.Signal[bool]
+	Loading          *ui.Signal[bool]
+	ErrMsg           *ui.Signal[string]
+
+	NewName    *ui.Signal[string]
+	RenameOpen *ui.Signal[bool]
+	RenameOld  *ui.Signal[string]
+	RenameNew  *ui.Signal[string]
+
+	OnCreate       func(name, rev string)
+	OnSet          func(name, rev string)
+	OnMove         func(name, toRev string)
+	OnRename       func(oldName, newName string)
+	OnDelete       func(name string)
+	OnForget       func(name string)
+	OnTrack        func(target string)
+	OnUntrack      func(target string)
+	OnSelectCommit func(commitID string)
+}
+
+// NewState initializes reactive signals for the Bookmarks panel.
+func NewState(selectedCommitID *ui.Signal[string], showGitRemote *ui.Signal[bool]) *State {
+	if selectedCommitID == nil {
+		selectedCommitID = ui.NewSignal("")
+	}
+	if showGitRemote == nil {
+		showGitRemote = ui.NewSignal(false)
+	}
+	return &State{
+		Bookmarks:        ui.NewSignalFunc([]jj.BookmarkRef(nil), nil),
+		SelectedCommitID: selectedCommitID,
+		ShowGitRemote:    showGitRemote,
+		Loading:          ui.NewSignal(false),
+		ErrMsg:           ui.NewSignal(""),
+		NewName:          ui.NewSignal(""),
+		RenameOpen:       ui.NewSignal(false),
+		RenameOld:        ui.NewSignal(""),
+		RenameNew:        ui.NewSignal(""),
+	}
+}
+
+// SetBookmarks updates the loaded bookmark list and clears Loading.
+func (st *State) SetBookmarks(bms []jj.BookmarkRef, err error) {
+	if st == nil {
+		return
+	}
+	st.Loading.Set(false)
+	if err != nil {
+		st.ErrMsg.Set(err.Error())
+		return
+	}
+	st.ErrMsg.Set("")
+	st.Bookmarks.Set(bms)
+}
+
+func (st *State) createFromInput() {
+	if st == nil || st.OnCreate == nil {
+		return
+	}
+	name := strings.TrimSpace(st.NewName.Peek())
+	if name == "" {
+		return
+	}
+	rev := st.SelectedCommitID.Peek()
+	if rev == "" {
+		rev = "@"
+	}
+	st.NewName.Set("")
+	st.OnCreate(name, rev)
+}
+
+func (st *State) targetRev() string {
+	rev := st.SelectedCommitID.Peek()
+	if rev == "" {
+		return "@"
+	}
+	return rev
+}
+
+// View renders the Bookmarks creation bar, local bookmarks (with conflict
+// resolution options), remote bookmarks, and the rename dialog.
+func View(st *State) {
+	if st == nil {
+		return
+	}
+
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		// Create bookmark bar targeting selected revision or @.
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Padding(8),
+			s.Gap(6),
+			s.Align(s.Center),
+			s.Background(s.Palette.Surface),
+			s.BorderWidth(0, 0, 1, 0),
+			s.BorderColor(s.Palette.Border),
+		).Children(func() {
+			ui.TextInput(st.NewName).
+				Placeholder("New bookmark name…").
+				OnSubmit(st.createFromInput).
+				Label("New bookmark name").
+				Style(s.Grow(1), s.Width(s.Fill))
+
+			ui.Button("Create Bookmark").Style(
+				s.Padding(3, 10),
+				s.FontSize(12),
+				s.Background(s.Palette.Accent),
+				s.TextColor(s.Palette.AccentText),
+				s.Radius(5),
+			).OnClick(st.createFromInput)
+		})
+
+		ui.Show(func() bool { return st.ErrMsg.Get() != "" }, func() {
+			ui.Text(st.ErrMsg).Style(
+				s.TextColor(s.Palette.Danger),
+				s.FontSize(12),
+				s.Padding(6, 10),
+			)
+		})
+
+		ui.Dynamic(func() {
+			bms := st.Bookmarks.Get()
+			showGit := st.ShowGitRemote.Get()
+			loading := st.Loading.Get()
+
+			var locals, remotes []jj.BookmarkRef
+			for _, bm := range bms {
+				if bm.Remote == "" {
+					locals = append(locals, bm)
+				} else if bm.Remote != "git" || showGit {
+					remotes = append(remotes, bm)
+				}
+			}
+
+			ui.Column().Style(
+				s.Grow(1),
+				s.Width(s.Fill),
+				s.Padding(8),
+				s.Gap(10),
+				s.Overflow(s.Scroll),
+			).Children(func() {
+				if len(locals) == 0 && len(remotes) == 0 {
+					msg := "No bookmarks in repository."
+					if loading {
+						msg = "Loading bookmarks…"
+					}
+					ui.Text(msg).Style(theme.Muted, s.Padding(12))
+					return
+				}
+
+				ui.Text(fmt.Sprintf("Local (%d)", len(locals))).Style(theme.SectionHdr)
+				for _, bmRef := range locals {
+					bm := bmRef
+					renderLocalBookmark(st, bm)
+				}
+
+				if len(remotes) > 0 {
+					ui.Text(fmt.Sprintf("Remote (%d)", len(remotes))).Style(theme.SectionHdr, s.Padding(6, 0, 0, 0))
+					for _, bmRef := range remotes {
+						bm := bmRef
+						renderRemoteBookmark(st, bm)
+					}
+				}
+			})
+		})
+	})
+
+	ui.Dialog(st.RenameOpen, func(panel ui.Element) {
+		panel.Style(
+			s.Width(380),
+			s.Padding(16),
+			s.Gap(10),
+			s.Background(s.Palette.Surface),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.BorderStrong),
+			s.Radius(10),
+		)
+		ui.Text(func() string {
+			return "Rename bookmark " + st.RenameOld.Get()
+		}).Style(s.FontSize(14), s.FontWeight(s.Bold))
+
+		ui.TextInput(st.RenameNew).
+			Placeholder("New bookmark name…").
+			OnSubmit(func() {
+				oldName := st.RenameOld.Peek()
+				newName := strings.TrimSpace(st.RenameNew.Peek())
+				if oldName != "" && newName != "" && st.OnRename != nil {
+					st.RenameOpen.Set(false)
+					st.OnRename(oldName, newName)
+				}
+			}).
+			Label("Rename bookmark input").
+			Style(s.Width(s.Fill))
+
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+			ui.Button("Cancel").Style(s.Padding(3, 10)).OnClick(func() {
+				st.RenameOpen.Set(false)
+			})
+			ui.Button("Save Rename").Style(
+				s.Padding(3, 10),
+				s.Background(s.Palette.Accent),
+				s.TextColor(s.Palette.AccentText),
+				s.Radius(5),
+			).OnClick(func() {
+				oldName := st.RenameOld.Peek()
+				newName := strings.TrimSpace(st.RenameNew.Peek())
+				if oldName != "" && newName != "" && st.OnRename != nil {
+					st.RenameOpen.Set(false)
+					st.OnRename(oldName, newName)
+				}
+			})
+		})
+	})
+}
+
+func renderLocalBookmark(st *State, bm jj.BookmarkRef) {
+	borderColor := s.Palette.Border
+	if bm.Conflict {
+		borderColor = s.Palette.Danger
+	}
+	card := ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(8),
+		s.Gap(6),
+		s.Background(s.Palette.Background),
+		s.BorderWidth(1),
+		s.BorderColor(borderColor),
+		s.Radius(6),
+	).Drag(DragPayload{Name: bm.Name})
+
+	card.Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				title := bm.Name
+				bg, fg := theme.BadgeLocalBMBG, theme.BadgeLocalBMText
+				if bm.Conflict {
+					title += "??"
+					bg, fg = theme.BadgeConflictBG, theme.BadgeConflictText
+				}
+				ui.Text(title).Style(theme.Pill(bg, fg))
+
+				for _, tgt := range bm.Target {
+					if tgt == nil {
+						ui.Text("(deleted side)").Style(theme.MutedSmall)
+						continue
+					}
+					hash := *tgt
+					hashBtn := ui.Text(shortHash(hash)).Style(theme.MonoSmall, s.TextColor(s.Palette.Accent))
+					if st.OnSelectCommit != nil {
+						hashBtn.OnClick(func() {
+							st.OnSelectCommit(hash)
+						})
+					}
+				}
+			})
+
+			ui.Row().Style(s.Gap(4), s.Wrap(true)).Children(func() {
+				ui.Button("Set").Label("Set "+bm.Name).Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
+					if st.OnSet != nil {
+						st.OnSet(bm.Name, st.targetRev())
+					}
+				})
+				ui.Button("Move").Label("Move "+bm.Name).Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
+					if st.OnMove != nil {
+						st.OnMove(bm.Name, st.targetRev())
+					}
+				})
+				ui.Button("Rename").Label("Rename "+bm.Name).Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
+					st.RenameOld.Set(bm.Name)
+					st.RenameNew.Set(bm.Name)
+					st.RenameOpen.Set(true)
+				})
+				ui.Button("Delete").Label("Delete "+bm.Name).Style(s.Padding(1, 6), s.FontSize(11), s.TextColor(s.Palette.Danger)).OnClick(func() {
+					if st.OnDelete != nil {
+						st.OnDelete(bm.Name)
+					}
+				})
+				ui.Button("Forget").Label("Forget "+bm.Name).Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
+					if st.OnForget != nil {
+						st.OnForget(bm.Name)
+					}
+				})
+			})
+		})
+
+		if bm.Conflict {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Text("Resolve conflict ("+bm.Name+"??):").Style(
+					s.FontSize(11),
+					s.FontWeight(s.Semibold),
+					s.TextColor(s.Palette.Danger),
+				)
+				ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+					for _, tgt := range bm.Target {
+						if tgt == nil {
+							ui.Button("Delete bookmark").Label("Delete conflicted "+bm.Name).Style(
+								s.Padding(2, 8),
+								s.FontSize(11),
+								s.TextColor(s.Palette.Danger),
+							).OnClick(func() {
+								if st.OnDelete != nil {
+									st.OnDelete(bm.Name)
+								}
+							})
+							continue
+						}
+						targetHash := *tgt
+						ui.Button("Move to "+shortHash(targetHash)).Label("Resolve "+bm.Name+" to "+shortHash(targetHash)).Style(
+							s.Padding(2, 8),
+							s.FontSize(11),
+							s.Background(s.Palette.SurfaceHover),
+						).OnClick(func() {
+							if st.OnSet != nil {
+								st.OnSet(bm.Name, targetHash)
+							}
+						})
+					}
+				})
+			})
+		}
+	})
+}
+
+func renderRemoteBookmark(st *State, bm jj.BookmarkRef) {
+	symbol := bm.Name + "@" + bm.Remote
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Padding(8),
+		s.Gap(6),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Background(s.Palette.Background),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+		s.Radius(6),
+	).Children(func() {
+		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			label := symbol
+			bg, fg := theme.BadgeRemoteBMBG, theme.BadgeRemoteBMText
+			if bm.Conflict {
+				label += "??"
+				bg, fg = theme.BadgeConflictBG, theme.BadgeConflictText
+			}
+			ui.Text(label).Style(theme.Pill(bg, fg))
+
+			if bm.Tracked {
+				ui.Text("tracked").Style(theme.MutedSmall)
+			} else {
+				ui.Text("untracked").Style(theme.MutedSmall)
+			}
+			if bm.Tracked && bm.AheadCount != nil && *bm.AheadCount > 0 {
+				ui.Text(fmt.Sprintf("↑%d", *bm.AheadCount)).Style(theme.MonoSmall, s.TextColor(s.Palette.Warning))
+			} else if bm.Synced && bm.Tracked {
+				ui.Text("synced").Style(theme.MutedSmall)
+			}
+		})
+
+		ui.Row().Style(s.Gap(4)).Children(func() {
+			if bm.Tracked {
+				ui.Button("Untrack").Label("Untrack "+symbol).Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
+					if st.OnUntrack != nil {
+						st.OnUntrack(symbol)
+					}
+				})
+			} else {
+				ui.Button("Track").Label("Track "+symbol).Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
+					if st.OnTrack != nil {
+						st.OnTrack(symbol)
+					}
+				})
+			}
+		})
+	})
+}
+
+func shortHash(h string) string {
+	if len(h) > 8 {
+		return h[:8]
+	}
+	return h
+}

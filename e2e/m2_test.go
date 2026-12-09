@@ -7,7 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/M1n-74316D65/jj-cliente/internal/app"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
+	"github.com/M1n-74316D65/jj-cliente/internal/repo"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/workspace"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestE2E_M2_DescribeLiteralAndCRLF(t *testing.T) {
@@ -305,4 +309,213 @@ func TestE2E_M2_DivergenceConverge(t *testing.T) {
 	if len(afterRows) != 1 || afterRows[0].Divergent {
 		t.Fatalf("expected 1 non-divergent commit after converge, got %+v", afterRows)
 	}
+}
+
+func TestE2E_M2_BookmarksAndConflictResolution(t *testing.T) {
+	jjBin, gitBin := requireJJAndGit(t)
+	tmpRoot := shortTempDir(t)
+	setupIsolatedJJEnv(t, tmpRoot)
+
+	dir := filepath.Join(tmpRoot, "repo")
+	remoteDir := filepath.Join(tmpRoot, "remote.git")
+	initColocatedJJ(t, jjBin, dir)
+	runGit(t, gitBin, tmpRoot, "init", "--bare", remoteDir)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	runner := &jj.ExecRunner{Bin: jjBin, Repo: dir}
+	verOut, err := runner.Read(ctx, "--version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ver, err := jj.ParseVersion(string(verOut.Stdout))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create base and two commits s1, s2.
+	mustWriteFile(t, filepath.Join(dir, "base.txt"), "base\n")
+	runRawJJ(t, jjBin, dir, "commit", "-m", "base")
+
+	mustWriteFile(t, filepath.Join(dir, "s1.txt"), "s1\n")
+	runRawJJ(t, jjBin, dir, "commit", "-m", "s1")
+
+	baseID := strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--no-graph", "-r", `description(substring:"base")`, "-T", "commit_id"))
+	s1ID := strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--no-graph", "-r", `description(substring:"s1")`, "-T", "commit_id"))
+
+	runRawJJ(t, jjBin, dir, "new", baseID)
+	mustWriteFile(t, filepath.Join(dir, "s2.txt"), "s2\n")
+	runRawJJ(t, jjBin, dir, "commit", "-m", "s2")
+	s2ID := strings.TrimSpace(runRawJJ(t, jjBin, dir, "log", "--no-graph", "-r", `description(substring:"s2")`, "-T", "commit_id"))
+
+	// Create, move, rename, delete CRUD cycle via jj args helpers.
+	if _, err := runner.Write(ctx, jj.BookmarkCreateArgs(baseID, "bm-crud")...); err != nil {
+		t.Fatalf("BookmarkCreateArgs failed: %v", err)
+	}
+	if _, err := runner.Write(ctx, jj.BookmarkMoveArgs("", s1ID, "bm-crud")...); err != nil {
+		t.Fatalf("BookmarkMoveArgs failed: %v", err)
+	}
+	if _, err := runner.Write(ctx, jj.BookmarkRenameArgs("bm-crud", "bm-renamed", false)...); err != nil {
+		t.Fatalf("BookmarkRenameArgs failed: %v", err)
+	}
+	if _, err := runner.Write(ctx, jj.BookmarkDeleteArgs("bm-renamed")...); err != nil {
+		t.Fatalf("BookmarkDeleteArgs failed: %v", err)
+	}
+
+	// Create real bookmark conflict with [nil, &h1, ...] by deleting remote branch while moving locally.
+	if _, err := runner.Write(ctx, jj.BookmarkCreateArgs(baseID, "topic")...); err != nil {
+		t.Fatal(err)
+	}
+	runRawJJ(t, jjBin, dir, "git", "remote", "add", "origin", remoteDir)
+	runRawJJ(t, jjBin, dir, "git", "push", "--bookmark", "topic")
+	if _, err := runner.Write(ctx, jj.BookmarkSetArgs(s1ID, "topic")...); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, gitBin, remoteDir, "update-ref", "-d", "refs/heads/topic")
+	runRawJJ(t, jjBin, dir, "git", "fetch")
+
+	listRes, err := runner.Read(ctx, jj.BookmarkListArgs(jj.BookmarkTemplate(ver))...)
+	if err != nil {
+		t.Fatalf("BookmarkListArgs failed: %v", err)
+	}
+	bms, err := jj.ParseBookmarks(listRes.Stdout)
+	if err != nil {
+		t.Fatalf("ParseBookmarks failed: %v", err)
+	}
+	var topicBM *jj.BookmarkRef
+	for i := range bms {
+		if bms[i].Name == "topic" && bms[i].Remote == "" {
+			topicBM = &bms[i]
+			break
+		}
+	}
+	if topicBM == nil || !topicBM.Conflict {
+		t.Fatalf("expected conflicted local topic bookmark, got %+v", bms)
+	}
+	hasNil := false
+	hasS1 := false
+	for _, tgt := range topicBM.Target {
+		if tgt == nil {
+			hasNil = true
+		} else if *tgt == s1ID {
+			hasS1 = true
+		}
+	}
+	if !hasNil || !hasS1 {
+		t.Fatalf("expected conflict Target to include nil and s1 (%s), got %+v", s1ID, topicBM.Target)
+	}
+
+	// Also create a second divergent conflict [h1, h2] without nil via pushed branch moved in bare remote.
+	if _, err := runner.Write(ctx, jj.BookmarkCreateArgs(s2ID, "seed-s2")...); err != nil {
+		t.Fatal(err)
+	}
+	runRawJJ(t, jjBin, dir, "git", "push", "--bookmark", "seed-s2")
+	if _, err := runner.Write(ctx, jj.BookmarkCreateArgs(baseID, "both")...); err != nil {
+		t.Fatal(err)
+	}
+	runRawJJ(t, jjBin, dir, "git", "push", "--bookmark", "both")
+	if _, err := runner.Write(ctx, jj.BookmarkSetArgs(s1ID, "both")...); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, gitBin, remoteDir, "update-ref", "refs/heads/both", s2ID)
+	runRawJJ(t, jjBin, dir, "git", "fetch")
+
+	listRes2, err := runner.Read(ctx, jj.BookmarkListArgs(jj.BookmarkTemplate(ver))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bms2, err := jj.ParseBookmarks(listRes2.Stdout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bothBM *jj.BookmarkRef
+	for i := range bms2 {
+		if bms2[i].Name == "both" && bms2[i].Remote == "" {
+			bothBM = &bms2[i]
+			break
+		}
+	}
+	if bothBM == nil || !bothBM.Conflict {
+		t.Fatalf("expected conflicted local 'both' bookmark, got %+v", bms2)
+	}
+
+	// Drive Bookmarks tab in workspace Model UI and resolve topic via click on "Resolve topic to <s1ID[:8]>".
+	ws, err := jj.ResolveWorkspace(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefs := app.NewAppPrefs(app.NewMemoryPrefsStore())
+	svc := repo.NewService(repo.ServiceOptions{
+		Layout:  ws,
+		Version: ver,
+		Runner:  runner,
+	})
+	m := workspace.NewModel(svc, prefs, nil)
+	t.Cleanup(func() {
+		m.Close()
+		svc.Close()
+	})
+
+	tt := ui.NewTester(m.View, 1280, 900)
+	t.Cleanup(tt.Close)
+
+	m.Refresh()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if len(m.RawRows.Peek()) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := tt.Click("Bookmarks"); err != nil {
+		t.Fatalf("Click Bookmarks: %v", err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	resolveBtn := "Resolve topic to " + s1ID[:8]
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if _, ok := tt.Find(resolveBtn); ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := tt.Click(resolveBtn); err != nil {
+		t.Fatalf("Click %s: %v", resolveBtn, err)
+	}
+
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		resolved := false
+		for _, bm := range m.BookmarksState.Bookmarks.Peek() {
+			if bm.Name == "topic" && bm.Remote == "" && !bm.Conflict && len(bm.Target) == 1 && bm.Target[0] != nil && *bm.Target[0] == s1ID {
+				resolved = true
+				break
+			}
+		}
+		if resolved {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Verify via fresh real jj read that topic is no longer conflicted.
+	listAfter, err := runner.Read(ctx, jj.BookmarkListArgs(jj.BookmarkTemplate(ver))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bmsAfter, err := jj.ParseBookmarks(listAfter.Stdout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bm := range bmsAfter {
+		if bm.Name == "topic" && bm.Remote == "" {
+			if bm.Conflict {
+				t.Fatalf("expected topic conflict to be resolved, still conflicted: %+v", bm)
+			}
+			return
+		}
+	}
+	t.Fatalf("resolved topic bookmark not found in final list: %+v", bmsAfter)
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/bookmarks"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/cmdlog"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/describe"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/details"
@@ -80,7 +81,9 @@ type Model struct {
 	Toasts  *toast.State
 	Palette *command.State
 
+	LeftTab         *ui.Signal[int]
 	LogState        *logview.State
+	BookmarksState  *bookmarks.State
 	DescribeState   *describe.State
 	DivergenceState *divergence.State
 	DiffState       *diffview.State
@@ -94,6 +97,7 @@ type Model struct {
 	staleCommitID    string
 	pendingWCSelect  bool
 	divOpenSeq       uint64
+	bmSeq            uint64
 
 	immEditDialogOpen   *ui.Signal[bool]
 	immEditDialogMsg    *ui.Signal[string]
@@ -108,6 +112,11 @@ type Model struct {
 	restoreDialogMsg  *ui.Signal[string]
 	restoreFromID     string
 	restoreIntoID     string
+
+	bmMoveDialogOpen *ui.Signal[bool]
+	bmMoveDialogMsg  *ui.Signal[string]
+	bmMoveName       string
+	bmMoveTarget     string
 }
 
 // NewModel creates a Workspace Model bound to svc and prefs.
@@ -167,6 +176,9 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		abandonDialogMsg:   ui.NewSignal(""),
 		restoreDialogOpen:  ui.NewSignal(false),
 		restoreDialogMsg:   ui.NewSignal(""),
+		bmMoveDialogOpen:   ui.NewSignal(false),
+		bmMoveDialogMsg:    ui.NewSignal(""),
+		LeftTab:            ui.NewSignal(0),
 	}
 	m.Toasts = toast.NewState(toast.DefaultAutoHide, m.dispatch)
 	m.DescribeState = describe.NewState()
@@ -196,6 +208,36 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 	}
 	m.DivergenceState.OnAbandonCopy = func(commitID string) {
 		m.executeAbandon([]string{commitID})
+	}
+	m.BookmarksState = bookmarks.NewState(m.SelectedCommitID, m.ShowGitRemote)
+	m.BookmarksState.OnCreate = func(name, rev string) {
+		m.CreateBookmark(name, rev)
+	}
+	m.BookmarksState.OnSet = func(name, rev string) {
+		m.SetBookmark(name, rev)
+	}
+	m.BookmarksState.OnMove = func(name, toRev string) {
+		m.ConfirmMoveBookmark(name, toRev)
+	}
+	m.BookmarksState.OnRename = func(oldName, newName string) {
+		m.RenameBookmark(oldName, newName)
+	}
+	m.BookmarksState.OnDelete = func(name string) {
+		m.DeleteBookmark(name)
+	}
+	m.BookmarksState.OnForget = func(name string) {
+		m.ForgetBookmark(name)
+	}
+	m.BookmarksState.OnTrack = func(symbol string) {
+		m.TrackBookmark(symbol)
+	}
+	m.BookmarksState.OnUntrack = func(symbol string) {
+		m.UntrackBookmark(symbol)
+	}
+	m.BookmarksState.OnSelectCommit = func(commitID string) {
+		if commitID != "" {
+			m.SelectedCommitID.Set(commitID)
+		}
 	}
 
 	m.LogState = &logview.State{
@@ -471,9 +513,16 @@ func (m *Model) View() {
 			})
 		})
 
-		// Primary Split Pane: Log on left, Details + Diff on right.
+		// Primary Split Pane: Log/Bookmarks tabs on left, Details + Diff on right.
 		ui.Split(m.SplitWidth, func() {
-			logview.View(m.LogState)
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				ui.Tabs(m.LeftTab, "Log", "Bookmarks")
+				ui.TabPanels(m.LeftTab, func() {
+					logview.View(m.LogState)
+				}, func() {
+					bookmarks.View(m.BookmarksState)
+				}).Style(s.Grow(1), s.Width(s.Fill))
+			})
 		}, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 				details.View(m.Revision, m.LoadingRev, m.RevError, m.copyText, func(targetID string) {
@@ -517,6 +566,12 @@ func (m *Model) View() {
 		ui.AlertButton{Label: "Cancel"},
 		ui.AlertButton{Label: "Restore", Destructive: true, OnClick: func() {
 			m.executeRestore(m.restoreFromID, m.restoreIntoID)
+		}},
+	)
+	ui.AlertDialog(m.bmMoveDialogOpen, "Move Bookmark?", m.bmMoveDialogMsg,
+		ui.AlertButton{Label: "Cancel"},
+		ui.AlertButton{Label: "Confirm Move", OnClick: func() {
+			m.MoveBookmark(m.bmMoveName, m.bmMoveTarget)
 		}},
 	)
 }
@@ -607,6 +662,7 @@ func (m *Model) Refresh() {
 		}
 	}()
 	m.startLogStream()
+	m.RefreshBookmarks()
 	if cid := m.SelectedCommitID.Peek(); cid != "" {
 		m.loadRevision(cid)
 	}
@@ -1064,6 +1120,136 @@ func (m *Model) ConvergeChange(changeID string) {
 	m.RunWriteOp(repo.WriteOp{
 		Label:    "Converge",
 		Args:     jj.ConvergeArgs(changeID),
+		Undoable: true,
+	}, nil)
+}
+
+// RefreshBookmarks asynchronously reloads local and remote bookmarks.
+func (m *Model) RefreshBookmarks() {
+	if m.svc == nil || m.BookmarksState == nil {
+		return
+	}
+	m.bmSeq++
+	seq := m.bmSeq
+	m.BookmarksState.Loading.Set(true)
+	m.svc.ListBookmarks(func(bms []jj.BookmarkRef, err error) {
+		m.dispatch(func() {
+			if m.bmSeq != seq {
+				return
+			}
+			m.BookmarksState.SetBookmarks(bms, err)
+		})
+	})
+}
+
+// CreateBookmark creates a bookmark at rev via `jj bookmark create -r <rev> -- <name>`.
+func (m *Model) CreateBookmark(name, rev string) {
+	if m.svc == nil || name == "" || rev == "" {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Create bookmark " + name,
+		Args:     jj.BookmarkCreateArgs(rev, name),
+		Undoable: true,
+	}, nil)
+}
+
+// SetBookmark moves/creates a bookmark at rev via `jj bookmark set -r <rev> -- <name>`.
+func (m *Model) SetBookmark(name, rev string) {
+	if m.svc == nil || name == "" || rev == "" {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Set bookmark " + name,
+		Args:     jj.BookmarkSetArgs(rev, name),
+		Undoable: true,
+	}, nil)
+}
+
+// ConfirmMoveBookmark opens an explicit confirmation dialog before moving name
+// to toRev (backwards/sideways moves emit a Jujutsu warning).
+func (m *Model) ConfirmMoveBookmark(name, toRev string) {
+	if m.svc == nil || name == "" || toRev == "" {
+		return
+	}
+	short := toRev
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	m.bmMoveName = name
+	m.bmMoveTarget = toRev
+	m.bmMoveDialogMsg.Set(fmt.Sprintf("Move bookmark %q to %s? (jj allows moving backwards/sideways with warning; undoable via Undo.)", name, short))
+	m.bmMoveDialogOpen.Set(true)
+}
+
+// MoveBookmark moves an existing bookmark via `jj bookmark move -t <toRev> -- <name>`.
+func (m *Model) MoveBookmark(name, toRev string) {
+	if m.svc == nil || name == "" || toRev == "" {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Move bookmark " + name,
+		Args:     jj.BookmarkMoveArgs("", toRev, name),
+		Undoable: true,
+	}, nil)
+}
+
+// RenameBookmark renames oldName to newName via `jj bookmark rename -- <old> <new>`.
+func (m *Model) RenameBookmark(oldName, newName string) {
+	if m.svc == nil || oldName == "" || newName == "" {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Rename bookmark " + oldName,
+		Args:     jj.BookmarkRenameArgs(oldName, newName, false),
+		Undoable: true,
+	}, nil)
+}
+
+// DeleteBookmark deletes name via `jj bookmark delete -- <name>`.
+func (m *Model) DeleteBookmark(name string) {
+	if m.svc == nil || name == "" {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Delete bookmark " + name,
+		Args:     jj.BookmarkDeleteArgs(name),
+		Undoable: true,
+	}, nil)
+}
+
+// ForgetBookmark forgets name via `jj bookmark forget -- <name>`.
+func (m *Model) ForgetBookmark(name string) {
+	if m.svc == nil || name == "" {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Forget bookmark " + name,
+		Args:     jj.BookmarkForgetArgs(false, name),
+		Undoable: true,
+	}, nil)
+}
+
+// TrackBookmark tracks remote bookmark symbol (`name@remote`) via `jj bookmark track -- <symbol>`.
+func (m *Model) TrackBookmark(symbol string) {
+	if m.svc == nil || symbol == "" {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Track " + symbol,
+		Args:     jj.BookmarkTrackArgs(symbol),
+		Undoable: true,
+	}, nil)
+}
+
+// UntrackBookmark untracks remote bookmark symbol (`name@remote`) via `jj bookmark untrack -- <symbol>`.
+func (m *Model) UntrackBookmark(symbol string) {
+	if m.svc == nil || symbol == "" {
+		return
+	}
+	m.RunWriteOp(repo.WriteOp{
+		Label:    "Untrack " + symbol,
+		Args:     jj.BookmarkUntrackArgs(symbol),
 		Undoable: true,
 	}, nil)
 }

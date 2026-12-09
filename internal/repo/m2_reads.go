@@ -82,3 +82,28 @@ func (s *Service) LoadInterdiff(
 		}
 	}()
 }
+
+// ListBookmarks asynchronously loads local and remote bookmarks via
+// `jj bookmark list --all-remotes -T <BookmarkTemplate>`.
+func (s *Service) ListBookmarks(onResult func(bookmarks []jj.BookmarkRef, err error)) {
+	if s.closed.Load() || s.runner == nil {
+		return
+	}
+	args := s.applyAtOp(jj.BookmarkListArgs(jj.BookmarkTemplate(s.Version())))
+	go func() {
+		res, err := s.runner.Read(s.ctx, args...)
+		if s.ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			if onResult != nil {
+				onResult(nil, err)
+			}
+			return
+		}
+		bms, err := jj.ParseBookmarks(res.Stdout)
+		if onResult != nil {
+			onResult(bms, err)
+		}
+	}()
+}
