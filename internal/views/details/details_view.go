@@ -108,7 +108,7 @@ func View(
 
 			// Origin vs inherited conflict attribution banner.
 			if d.IsOriginConflict() {
-				ui.Row().Style(
+				ui.Row().Role(ui.RoleAlert).Style(
 					s.Width(s.Fill),
 					s.Padding(6, 10),
 					s.Background(theme.DangerBannerBG),
@@ -117,10 +117,10 @@ func View(
 					s.Radius(6),
 				).Children(func() {
 					ui.Text("Origin conflict: conflict introduced in this revision.").
-						Style(s.TextColor(s.Palette.Danger), s.FontSize(12))
+						Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
 				})
 			} else if d.IsInheritedConflict() {
-				ui.Row().Style(
+				ui.Row().Role(ui.RoleAlert).Style(
 					s.Width(s.Fill),
 					s.Padding(6, 10),
 					s.Background(theme.WarnBannerBG),
@@ -129,7 +129,7 @@ func View(
 					s.Radius(6),
 				).Children(func() {
 					ui.Text("Inherited conflict: conflict propagated from a parent revision.").
-						Style(s.TextColor(s.Palette.Warning), s.FontSize(12))
+						Style(s.TextColor(theme.WarnBannerText), s.FontSize(12))
 				})
 			}
 

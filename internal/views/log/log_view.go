@@ -112,7 +112,7 @@ func isReadOnly(st *State) bool {
 }
 
 // AccessibleRowLabel builds a screen-reader label describing change/commit ID,
-// flags, bookmarks, workspace tags, and subject.
+// flags, author, bookmarks, workspace tags, and subject.
 func AccessibleRowLabel(it LogItem) string {
 	r := it.Row
 	var parts []string
@@ -123,24 +123,36 @@ func AccessibleRowLabel(it LogItem) string {
 	if r.Divergent && r.ChangeOffset != nil {
 		cs = fmt.Sprintf("%s/%d", cs, *r.ChangeOffset)
 	}
-	parts = append(parts, cs)
+	if cs != "" {
+		parts = append(parts, "Change "+cs)
+	}
+	if r.Author.Name != "" {
+		parts = append(parts, r.Author.Name)
+	}
 	if r.WC {
 		parts = append(parts, "@")
 	}
 	for _, w := range r.WorkingCopies {
 		parts = append(parts, w+"@")
 	}
-	for _, b := range r.LocalBookmarks {
-		name := b.Name
-		if b.Conflict {
-			name += "??"
+	if len(r.LocalBookmarks) > 0 {
+		var bms []string
+		for _, b := range r.LocalBookmarks {
+			name := b.Name
+			if b.Conflict {
+				name += "??"
+			}
+			bms = append(bms, name)
 		}
-		parts = append(parts, name)
+		parts = append(parts, "bookmarks "+strings.Join(bms, " "))
 	}
 	if r.IsOriginConflict() {
 		parts = append(parts, "conflict")
 	} else if r.IsInheritedConflict() {
 		parts = append(parts, "inherited-conflict")
+	}
+	if r.Divergent {
+		parts = append(parts, "divergent")
 	}
 	if r.Immutable {
 		parts = append(parts, "immutable")
@@ -219,7 +231,7 @@ func View(st *State) {
 
 		// Inline revset error banner preserving prior valid rows.
 		ui.Show(func() bool { return st.RevsetError.Get() != "" }, func() {
-			ui.Column().Style(
+			ui.Column().Role(ui.RoleAlert).Style(
 				s.Width(s.Fill),
 				s.Padding(8, 10),
 				s.Gap(2),
@@ -227,7 +239,7 @@ func View(st *State) {
 				s.BorderWidth(0, 0, 1, 0),
 				s.BorderColor(theme.DangerBannerBorder),
 			).Children(func() {
-				ui.Text(st.RevsetError).Style(s.TextColor(s.Palette.Danger), s.FontSize(12))
+				ui.Text(st.RevsetError).Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
 				ui.Text(`Tip: description() uses glob matching; use description(substring:"text") for substrings.`).
 					Style(theme.MutedSmall)
 			})

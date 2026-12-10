@@ -515,7 +515,7 @@ func View(m *Model) {
 		}()
 	}
 
-	ui.Column().Style(
+	ui.Column().Role(ui.RoleMain).Label("Start screen").Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.Align(s.Center),
@@ -547,7 +547,7 @@ func View(m *Model) {
 			})
 
 			if !m.JJOK {
-				ui.Column().Style(
+				ui.Column().Role(ui.RoleAlert).Style(
 					s.Padding(10),
 					s.Background(theme.DangerBannerBG),
 					s.BorderWidth(1),
@@ -555,7 +555,7 @@ func View(m *Model) {
 					s.Radius(6),
 				).Children(func() {
 					ui.Text("jj >= 0.48.0 is required on your PATH to browse repositories.").
-						Style(s.TextColor(s.Palette.Danger), s.FontSize(12))
+						Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
 				})
 			}
 
@@ -590,7 +590,7 @@ func View(m *Model) {
 			})
 
 			ui.Show(func() bool { return m.ErrMsg.Get() != "" }, func() {
-				ui.Column().Style(
+				ui.Column().Role(ui.RoleAlert).Style(
 					s.Width(s.Fill),
 					s.Padding(8, 10),
 					s.Background(theme.DangerBannerBG),
@@ -598,7 +598,7 @@ func View(m *Model) {
 					s.BorderColor(theme.DangerBannerBorder),
 					s.Radius(6),
 				).Children(func() {
-					ui.Text(m.ErrMsg).Style(s.TextColor(s.Palette.Danger), s.FontSize(12))
+					ui.Text(m.ErrMsg).Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
 				})
 			})
 

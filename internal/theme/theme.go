@@ -3,20 +3,47 @@
 package theme
 
 import (
+	"strings"
+	"sync"
+
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 )
 
-// LaneColors provides an 8-color cycle for commit graph lanes and rails.
-var LaneColors = []s.Color{
-	s.LightDark(s.Hex("#2563eb"), s.Hex("#60a5fa")), // Blue
-	s.LightDark(s.Hex("#059669"), s.Hex("#34d399")), // Emerald
-	s.LightDark(s.Hex("#d97706"), s.Hex("#fbbf24")), // Amber
-	s.LightDark(s.Hex("#7c3aed"), s.Hex("#a78bfa")), // Violet
-	s.LightDark(s.Hex("#db2777"), s.Hex("#f472b6")), // Pink
-	s.LightDark(s.Hex("#0891b2"), s.Hex("#22d3ee")), // Cyan
-	s.LightDark(s.Hex("#dc2626"), s.Hex("#f87171")), // Red
-	s.LightDark(s.Hex("#4f46e5"), s.Hex("#818cf8")), // Indigo
+type syncMutex = sync.Mutex
+
+// ColorPair stores explicit light/dark hex colors so WCAG contrast ratios can
+// be verified in unit tests independently of live OS appearance.
+type ColorPair struct {
+	Light string
+	Dark  string
 }
+
+// Adaptive converts a ColorPair to a MyGo LightDark color.
+func (p ColorPair) Adaptive() s.Color {
+	return s.LightDark(s.Hex(p.Light), s.Hex(p.Dark))
+}
+
+// LaneColorPairs defines an 8-color adaptive cycle for commit graph lanes and rails.
+var LaneColorPairs = []ColorPair{
+	{Light: "#2563eb", Dark: "#60a5fa"}, // Blue
+	{Light: "#059669", Dark: "#34d399"}, // Emerald
+	{Light: "#b45309", Dark: "#fbbf24"}, // Amber (deepened light for >= 3:1 vs white)
+	{Light: "#7c3aed", Dark: "#a78bfa"}, // Violet
+	{Light: "#db2777", Dark: "#f472b6"}, // Pink
+	{Light: "#0891b2", Dark: "#22d3ee"}, // Cyan
+	{Light: "#dc2626", Dark: "#f87171"}, // Red
+	{Light: "#4f46e5", Dark: "#818cf8"}, // Indigo
+}
+
+// LaneColors provides an 8-color cycle for commit graph lanes and rails.
+var LaneColors = func() []s.Color {
+	out := make([]s.Color, len(LaneColorPairs))
+	for i, p := range LaneColorPairs {
+		out[i] = p.Adaptive()
+	}
+	return out
+}()
 
 // LaneColor returns a deterministic adaptive color for graph lane index.
 func LaneColor(lane int) s.Color {
@@ -26,13 +53,93 @@ func LaneColor(lane int) s.Color {
 	return LaneColors[lane%len(LaneColors)]
 }
 
+// NormalizeMode normalizes user-facing theme preferences to "system", "light", or "dark".
+func NormalizeMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "light":
+		return "light"
+	case "dark":
+		return "dark"
+	default:
+		return "system"
+	}
+}
+
+// ThemeSourceFor returns the MyGo ThemeSource corresponding to mode.
+func ThemeSourceFor(mode string) mygo.ThemeSource {
+	switch NormalizeMode(mode) {
+	case "light":
+		return mygo.ThemeLight
+	case "dark":
+		return mygo.ThemeDark
+	default:
+		return mygo.ThemeSystem
+	}
+}
+
 var (
-	// Common typography and surface styles.
+	applyMu       = &syncMutex{}
+	activeMode    = "system"
+	onApplySource func(mygo.ThemeSource)
+)
+
+// ApplySource applies mode ("system", "light", or "dark") safely. When the
+// MyGo application loop is ready it updates mygo.Theme.SetSource; in headless
+// tests before App.Run it records the normalized mode without blocking on the
+// main event loop.
+func ApplySource(mode string) {
+	norm := NormalizeMode(mode)
+	src := ThemeSourceFor(norm)
+	applyMu.Lock()
+	activeMode = norm
+	hook := onApplySource
+	applyMu.Unlock()
+	if hook != nil {
+		hook(src)
+	}
+	if mygo.App.IsReady() {
+		mygo.Theme.SetSource(src)
+	}
+}
+
+// ApplyStartup forces mygo.Theme.SetSource before App.Run from the OS main
+// goroutine (do not invoke off the main thread in headless tests).
+func ApplyStartup(mode string) {
+	norm := NormalizeMode(mode)
+	src := ThemeSourceFor(norm)
+	applyMu.Lock()
+	activeMode = norm
+	hook := onApplySource
+	applyMu.Unlock()
+	if hook != nil {
+		hook(src)
+	}
+	mygo.Theme.SetSource(src)
+}
+
+// ActiveMode returns the most recently applied normalized theme mode.
+func ActiveMode() string {
+	applyMu.Lock()
+	m := activeMode
+	applyMu.Unlock()
+	return m
+}
+
+// SemanticBadgePair pairs foreground and background ColorPairs for contrast validation.
+type SemanticBadgePair struct {
+	Name string
+	FG   ColorPair
+	BG   ColorPair
+}
+
+var (
+	// Common typography, focus ring, and surface styles.
 	Mono       = s.Font("monospace")
 	MonoSmall  = s.Of(s.Font("monospace"), s.FontSize(12))
 	Muted      = s.TextColor(s.Palette.TextMuted)
 	MutedSmall = s.Of(s.TextColor(s.Palette.TextMuted), s.FontSize(12))
 	SectionHdr = s.Of(s.FontWeight(s.Semibold), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	FocusRing  = s.FocusVisible(s.BorderWidth(2), s.BorderColor(s.Palette.Accent))
 
 	ToolbarStyle = s.Of(
 		s.Padding(6, 10),
@@ -52,30 +159,76 @@ var (
 		s.Radius(8),
 	)
 
-	// Semantic badge / pill colors.
-	BadgeLocalBMText   = s.LightDark(s.Hex("#0f766e"), s.Hex("#5eead4"))
-	BadgeLocalBMBG     = s.LightDark(s.Hex("#ccfbf1"), s.Hex("#134e4a"))
-	BadgeRemoteBMText  = s.LightDark(s.Hex("#1d4ed8"), s.Hex("#93c5fd"))
-	BadgeRemoteBMBG    = s.LightDark(s.Hex("#dbeafe"), s.Hex("#1e3a8a"))
-	BadgeTagText       = s.LightDark(s.Hex("#6d28d9"), s.Hex("#c4b5fd"))
-	BadgeTagBG         = s.LightDark(s.Hex("#ede9fe"), s.Hex("#4c1d95"))
-	BadgeWorkspaceText = s.LightDark(s.Hex("#0369a1"), s.Hex("#7dd3fc"))
-	BadgeWorkspaceBG   = s.LightDark(s.Hex("#e0f2fe"), s.Hex("#0c4a6e"))
-	BadgeConflictBG    = s.LightDark(s.Hex("#fee2e2"), s.Hex("#7f1d1d"))
-	BadgeConflictText  = s.LightDark(s.Hex("#b91c1c"), s.Hex("#fca5a5"))
-	BadgeInheritedBG   = s.LightDark(s.Hex("#fef3c7"), s.Hex("#78350f"))
-	BadgeInheritedText = s.LightDark(s.Hex("#b45309"), s.Hex("#fcd34d"))
-	BadgeImmutableBG   = s.LightDark(s.Hex("#f3f4f6"), s.Hex("#27272a"))
-	BadgeImmutableText = s.LightDark(s.Hex("#4b5563"), s.Hex("#a1a1aa"))
-	BadgeDivergentBG   = s.LightDark(s.Hex("#fae8ff"), s.Hex("#701a75"))
-	BadgeDivergentText = s.LightDark(s.Hex("#a21caf"), s.Hex("#f0abfc"))
+	// Explicit semantic hex pairs audited for WCAG AA >= 4.5:1 contrast.
+	BadgeLocalBMTextPair   = ColorPair{Light: "#115e59", Dark: "#5eead4"}
+	BadgeLocalBMBGPair     = ColorPair{Light: "#ccfbf1", Dark: "#134e4a"}
+	BadgeRemoteBMTextPair  = ColorPair{Light: "#1d4ed8", Dark: "#93c5fd"}
+	BadgeRemoteBMBGPair    = ColorPair{Light: "#dbeafe", Dark: "#1e3a8a"}
+	BadgeTagTextPair       = ColorPair{Light: "#6d28d9", Dark: "#ddd6fe"}
+	BadgeTagBGPair         = ColorPair{Light: "#ede9fe", Dark: "#4c1d95"}
+	BadgeWorkspaceTextPair = ColorPair{Light: "#0369a1", Dark: "#7dd3fc"}
+	BadgeWorkspaceBGPair   = ColorPair{Light: "#e0f2fe", Dark: "#0c4a6e"}
+	BadgeConflictBGPair    = ColorPair{Light: "#fee2e2", Dark: "#7f1d1d"}
+	BadgeConflictTextPair  = ColorPair{Light: "#991b1b", Dark: "#fecaca"}
+	BadgeInheritedBGPair   = ColorPair{Light: "#fef3c7", Dark: "#78350f"}
+	BadgeInheritedTextPair = ColorPair{Light: "#92400e", Dark: "#fde68a"}
+	BadgeImmutableBGPair   = ColorPair{Light: "#f3f4f6", Dark: "#27272a"}
+	BadgeImmutableTextPair = ColorPair{Light: "#374151", Dark: "#d4d4d8"}
+	BadgeDivergentBGPair   = ColorPair{Light: "#fae8ff", Dark: "#701a75"}
+	BadgeDivergentTextPair = ColorPair{Light: "#86198f", Dark: "#f5d0fe"}
 
-	WarnBannerBG       = s.LightDark(s.Hex("#fffbeb"), s.Hex("#451a03"))
-	WarnBannerBorder   = s.LightDark(s.Hex("#f59e0b"), s.Hex("#b45309"))
-	DangerBannerBG     = s.LightDark(s.Hex("#fef2f2"), s.Hex("#450a0a"))
-	DangerBannerBorder = s.LightDark(s.Hex("#ef4444"), s.Hex("#b91c1c"))
-	InfoBannerBG       = s.LightDark(s.Hex("#eff6ff"), s.Hex("#172554"))
-	InfoBannerBorder   = s.LightDark(s.Hex("#3b82f6"), s.Hex("#1d4ed8"))
+	WarnBannerBGPair       = ColorPair{Light: "#fffbeb", Dark: "#451a03"}
+	WarnBannerBorderPair   = ColorPair{Light: "#b45309", Dark: "#f59e0b"}
+	WarnBannerTextPair     = ColorPair{Light: "#92400e", Dark: "#fde68a"}
+	DangerBannerBGPair     = ColorPair{Light: "#fef2f2", Dark: "#450a0a"}
+	DangerBannerBorderPair = ColorPair{Light: "#dc2626", Dark: "#f87171"}
+	DangerBannerTextPair   = ColorPair{Light: "#991b1b", Dark: "#fecaca"}
+	InfoBannerBGPair       = ColorPair{Light: "#eff6ff", Dark: "#172554"}
+	InfoBannerBorderPair   = ColorPair{Light: "#2563eb", Dark: "#60a5fa"}
+	InfoBannerTextPair     = ColorPair{Light: "#1e40af", Dark: "#bfdbfe"}
+
+	// SemanticPairs lists all badge and banner text/background pairs checked in tests.
+	SemanticPairs = []SemanticBadgePair{
+		{Name: "LocalBM", FG: BadgeLocalBMTextPair, BG: BadgeLocalBMBGPair},
+		{Name: "RemoteBM", FG: BadgeRemoteBMTextPair, BG: BadgeRemoteBMBGPair},
+		{Name: "Tag", FG: BadgeTagTextPair, BG: BadgeTagBGPair},
+		{Name: "Workspace", FG: BadgeWorkspaceTextPair, BG: BadgeWorkspaceBGPair},
+		{Name: "Conflict", FG: BadgeConflictTextPair, BG: BadgeConflictBGPair},
+		{Name: "InheritedConflict", FG: BadgeInheritedTextPair, BG: BadgeInheritedBGPair},
+		{Name: "Immutable", FG: BadgeImmutableTextPair, BG: BadgeImmutableBGPair},
+		{Name: "Divergent", FG: BadgeDivergentTextPair, BG: BadgeDivergentBGPair},
+		{Name: "WarnBanner", FG: WarnBannerTextPair, BG: WarnBannerBGPair},
+		{Name: "DangerBanner", FG: DangerBannerTextPair, BG: DangerBannerBGPair},
+		{Name: "InfoBanner", FG: InfoBannerTextPair, BG: InfoBannerBGPair},
+	}
+
+	// Semantic badge / pill colors.
+	BadgeLocalBMText   = BadgeLocalBMTextPair.Adaptive()
+	BadgeLocalBMBG     = BadgeLocalBMBGPair.Adaptive()
+	BadgeRemoteBMText  = BadgeRemoteBMTextPair.Adaptive()
+	BadgeRemoteBMBG    = BadgeRemoteBMBGPair.Adaptive()
+	BadgeTagText       = BadgeTagTextPair.Adaptive()
+	BadgeTagBG         = BadgeTagBGPair.Adaptive()
+	BadgeWorkspaceText = BadgeWorkspaceTextPair.Adaptive()
+	BadgeWorkspaceBG   = BadgeWorkspaceBGPair.Adaptive()
+	BadgeConflictBG    = BadgeConflictBGPair.Adaptive()
+	BadgeConflictText  = BadgeConflictTextPair.Adaptive()
+	BadgeInheritedBG   = BadgeInheritedBGPair.Adaptive()
+	BadgeInheritedText = BadgeInheritedTextPair.Adaptive()
+	BadgeImmutableBG   = BadgeImmutableBGPair.Adaptive()
+	BadgeImmutableText = BadgeImmutableTextPair.Adaptive()
+	BadgeDivergentBG   = BadgeDivergentBGPair.Adaptive()
+	BadgeDivergentText = BadgeDivergentTextPair.Adaptive()
+
+	WarnBannerBG       = WarnBannerBGPair.Adaptive()
+	WarnBannerBorder   = WarnBannerBorderPair.Adaptive()
+	WarnBannerText     = WarnBannerTextPair.Adaptive()
+	DangerBannerBG     = DangerBannerBGPair.Adaptive()
+	DangerBannerBorder = DangerBannerBorderPair.Adaptive()
+	DangerBannerText   = DangerBannerTextPair.Adaptive()
+	InfoBannerBG       = InfoBannerBGPair.Adaptive()
+	InfoBannerBorder   = InfoBannerBorderPair.Adaptive()
+	InfoBannerText     = InfoBannerTextPair.Adaptive()
 )
 
 // Pill returns compact pill styling using bg and fg colors.

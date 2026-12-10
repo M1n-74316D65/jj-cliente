@@ -187,7 +187,7 @@ func View(st *State) {
 		// Body container bounded for virtualized ui.List.
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
 			ui.Show(func() bool { return st.DisabledReason.Get() != "" }, func() {
-				ui.Column().Style(
+				ui.Column().Role(ui.RoleAlert).Style(
 					s.Width(s.Fill),
 					s.Padding(12),
 					s.Gap(4),
@@ -195,8 +195,8 @@ func View(st *State) {
 					s.BorderWidth(0, 0, 1, 0),
 					s.BorderColor(theme.WarnBannerBorder),
 				).Children(func() {
-					ui.Text("Annotate Unavailable").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Warning))
-					ui.Text(st.DisabledReason.Get).Style(s.FontSize(12))
+					ui.Text("Annotate Unavailable").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(theme.WarnBannerText))
+					ui.Text(st.DisabledReason.Get).Style(s.FontSize(12), s.TextColor(theme.WarnBannerText))
 				})
 			})
 
@@ -246,6 +246,7 @@ func View(st *State) {
 									s.BorderWidth(1),
 									s.BorderColor(s.Palette.Border),
 									s.Radius(4),
+									theme.FocusRing,
 								).
 								OnClick(func() {
 									if st.OnSelectCommit != nil && targetCID != "" {
@@ -273,9 +274,13 @@ func View(st *State) {
 						ui.Text(content).Style(theme.MonoSmall, s.Grow(1), s.Width(s.Fill), s.MinWidth(0), s.Ellipsis("…"))
 					})
 				}).
+					Label("Annotate lines").
 					RowHeight(22).
 					RowLabel(func(l jj.AnnotationLine) string {
-						return fmt.Sprintf("Line %d %s %s", l.LineNumber, shortChangeID(l), l.Content)
+						if l.Author.Name != "" {
+							return fmt.Sprintf("Line %d, Change %s, %s: %s", l.LineNumber, shortChangeID(l), l.Author.Name, l.Content)
+						}
+						return fmt.Sprintf("Line %d, Change %s: %s", l.LineNumber, shortChangeID(l), l.Content)
 					}).
 					Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill))
 			})

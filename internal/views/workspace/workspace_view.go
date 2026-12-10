@@ -678,7 +678,7 @@ func (m *Model) View() {
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		// Top Toolbar.
-		ui.Row().Style(theme.ToolbarStyle, s.Width(s.Fill), s.Justify(s.SpaceBetween)).Children(func() {
+		ui.Row().Role(ui.RoleToolbar).Label("Repository toolbar").Style(theme.ToolbarStyle, s.Width(s.Fill), s.Justify(s.SpaceBetween)).Children(func() {
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Text(repoTitle).Style(s.FontSize(14), s.FontWeight(s.Bold))
 				if layout.IsSecondary {
@@ -747,7 +747,7 @@ func (m *Model) View() {
 
 		// Read-only --at-op time-travel warning banner.
 		ui.Show(func() bool { return m.AtOpID.Get() != "" }, func() {
-			ui.Row().Style(
+			ui.Row().Role(ui.RoleAlert).Style(
 				s.Width(s.Fill),
 				s.Padding(6, 12),
 				s.Gap(8),
@@ -758,7 +758,7 @@ func (m *Model) View() {
 			).Children(func() {
 				ui.Text(func() string {
 					return fmt.Sprintf("Viewing repo at operation %s — read-only", oplog.ShortOpID(m.AtOpID.Get()))
-				}).Style(s.TextColor(s.Palette.Warning), s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1), s.Width(s.Fill))
+				}).Style(s.TextColor(theme.WarnBannerText), s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1), s.Width(s.Fill))
 				ui.Button("Return to present").Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
 					m.ExitAtOp()
 				})
@@ -767,7 +767,7 @@ func (m *Model) View() {
 
 		// Non-fatal / persistent operational warning banners.
 		ui.Show(func() bool { return m.StaleWarning.Get() != "" }, func() {
-			ui.Row().Style(
+			ui.Row().Role(ui.RoleAlert).Style(
 				s.Width(s.Fill),
 				s.Padding(6, 12),
 				s.Gap(8),
@@ -776,7 +776,7 @@ func (m *Model) View() {
 				s.BorderWidth(0, 0, 1, 0),
 				s.BorderColor(theme.WarnBannerBorder),
 			).Children(func() {
-				ui.Text("Working copy is stale — automatic snapshots paused.").Style(s.TextColor(s.Palette.Warning), s.FontSize(12), s.FontWeight(s.Semibold))
+				ui.Text("Working copy is stale — automatic snapshots paused.").Style(s.TextColor(theme.WarnBannerText), s.FontSize(12), s.FontWeight(s.Semibold))
 				ui.Text(m.StaleWarning).Style(theme.MutedSmall, s.Grow(1), s.Width(s.Fill), s.Ellipsis("…"))
 				ui.Button("Update stale").Style(s.Padding(2, 8), s.FontSize(11)).
 					Disabled(m.isReadOnlyAtOp).
@@ -787,7 +787,7 @@ func (m *Model) View() {
 		})
 
 		ui.Show(func() bool { return m.WatchWarning.Get() != "" }, func() {
-			ui.Row().Style(
+			ui.Row().Role(ui.RoleAlert).Style(
 				s.Width(s.Fill),
 				s.Padding(6, 12),
 				s.Gap(8),
@@ -796,7 +796,7 @@ func (m *Model) View() {
 				s.BorderWidth(0, 0, 1, 0),
 				s.BorderColor(theme.WarnBannerBorder),
 			).Children(func() {
-				ui.Text(m.WatchWarning).Style(s.TextColor(s.Palette.Warning), s.FontSize(12), s.Grow(1), s.Width(s.Fill))
+				ui.Text(m.WatchWarning).Style(s.TextColor(theme.WarnBannerText), s.FontSize(12), s.Grow(1), s.Width(s.Fill))
 				ui.Button("Dismiss").Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
 					m.WatchWarning.Set("")
 				})
@@ -804,7 +804,7 @@ func (m *Model) View() {
 		})
 
 		ui.Show(func() bool { return m.SnapshotWarning.Get() != "" }, func() {
-			ui.Row().Style(
+			ui.Row().Role(ui.RoleAlert).Style(
 				s.Width(s.Fill),
 				s.Padding(6, 12),
 				s.Gap(8),
@@ -813,7 +813,7 @@ func (m *Model) View() {
 				s.BorderWidth(0, 0, 1, 0),
 				s.BorderColor(theme.WarnBannerBorder),
 			).Children(func() {
-				ui.Text(m.SnapshotWarning).Style(s.TextColor(s.Palette.Warning), s.FontSize(12), s.Grow(1), s.Width(s.Fill))
+				ui.Text(m.SnapshotWarning).Style(s.TextColor(theme.WarnBannerText), s.FontSize(12), s.Grow(1), s.Width(s.Fill))
 				ui.Button("Dismiss").Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
 					m.SnapshotWarning.Set("")
 				})
@@ -822,7 +822,7 @@ func (m *Model) View() {
 
 		// Primary Split Pane: Log/Bookmarks tabs on left, Details + Diff on right.
 		ui.Split(m.SplitWidth, func() {
-			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Column().Role(ui.RoleRegion).Label("Repository log and bookmarks").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 				ui.Tabs(m.LeftTab, "Log", "Bookmarks")
 				ui.TabPanels(m.LeftTab, func() {
 					logview.View(m.LogState)
@@ -831,7 +831,7 @@ func (m *Model) View() {
 				}).Style(s.Grow(1), s.Width(s.Fill))
 			})
 		}, func() {
-			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Column().Role(ui.RoleRegion).Label("Revision details and changes").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 				details.View(m.Revision, m.LoadingRev, m.RevError, m.copyText, func(targetID string) {
 					m.SelectedCommitID.Set(targetID)
 				}, m.DescribeState, m.OpenDivergence)
@@ -3094,6 +3094,7 @@ func (m *Model) paletteItems() []command.Item {
 		{ID: "restore-interactive", Title: "Restore Revision Interactively…", Keywords: "restore revert interactive tool", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable || len(b.Details.Parents) == 0},
 		{ID: "diffedit", Title: "Diff Edit Revision…", Keywords: "diffedit touch up hunk", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable},
 		{ID: "resolve", Title: "Resolve Conflicts…", Keywords: "conflict merge resolve", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable || !b.Details.Conflict},
+		{ID: "resolve-divergence", Title: "Resolve Divergence…", Keywords: "divergent change resolve", Disabled: ro || !hasSel || !b.Details.Divergent},
 		{ID: "git-fetch", Title: "Git Fetch from Remote…", Keywords: "fetch remote pull sync", Disabled: ro},
 		{ID: "git-push", Title: "Git Push to Remote…", Keywords: "push remote publish bookmark", Disabled: ro},
 		{ID: "update-stale", Title: "Update Stale Working Copy", Keywords: "workspace stale recover", Disabled: ro || m.StaleWarning.Get() == ""},
@@ -3202,6 +3203,10 @@ func (m *Model) runCommand(id string) {
 	case "resolve":
 		if row, ok := m.selectedLogRow(); ok {
 			m.ResolveConflictsForRow(row)
+		}
+	case "resolve-divergence":
+		if row, ok := m.selectedLogRow(); ok && row.Divergent {
+			m.OpenDivergence(row.ChangeID, row.CommitID)
 		}
 	case "git-fetch":
 		m.OpenFetch()
