@@ -18,6 +18,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/M1n-74316D65/jj-cliente/internal/conflicts"
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 )
@@ -267,7 +268,7 @@ func LoadDirs(leftDir, rightDir string, layout editor.DiffLayout) ([]*FileEntry,
 			}
 			diff.RenderHunkActions = func(bar ui.Element, a *editor.DiffHunkActions) {
 				bar.Style(s.Direction(s.Horizontal), s.Gap(4))
-				ui.Button("Revert").Label("Revert hunk").
+				ui.Button(i18n.TPeek("hunkpicker_revertHunk")).Label("Revert hunk").
 					Style(s.Padding(0, 8), s.FontSize(11)).
 					OnClick(func() {
 						a.Revert()
@@ -583,6 +584,7 @@ type diffMountKey struct {
 	Version int
 	Path    string
 	Layout  editor.DiffLayout
+	Locale  string
 }
 
 // View renders the Hunk Picker modal dialog.
@@ -618,9 +620,9 @@ func View(st *State) {
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Button(func() string {
 					if st.Layout.Get() == editor.DiffSplit {
-						return "View: Split"
+						return i18n.T("common_viewSplit")
 					}
-					return "View: Unified"
+					return i18n.T("common_viewUnified")
 				}).Label("Toggle diff layout").Style(s.Padding(5, 10)).OnClick(func() {
 					if st.Layout.Peek() == editor.DiffSplit {
 						st.Layout.Set(editor.DiffUnified)
@@ -628,10 +630,10 @@ func View(st *State) {
 						st.Layout.Set(editor.DiffSplit)
 					}
 				})
-				ui.Button("Cancel").Style(s.Padding(5, 12)).OnClick(func() {
+				ui.Button(func() string { return i18n.T("common_cancel") }).Style(s.Padding(5, 12)).OnClick(func() {
 					st.triggerCancel()
 				})
-				ui.Button("Apply").Style(
+				ui.Button(func() string { return i18n.T("common_apply") }).Style(
 					s.Padding(5, 14),
 					s.Background(s.Palette.Accent),
 					s.TextColor(s.Palette.AccentText),
@@ -654,7 +656,7 @@ func View(st *State) {
 				s.BorderColor(theme.DangerBannerBorder),
 				s.Radius(6),
 			).Children(func() {
-				ui.Text(msg).Style(s.FontSize(12))
+				ui.Text(msg).Style(s.FontSize(12), s.TextColor(theme.DangerBannerText))
 			})
 		})
 
@@ -671,12 +673,12 @@ func View(st *State) {
 				s.BorderColor(s.Palette.Border),
 				s.Radius(6),
 			).Children(func() {
-				ui.DynamicOn(func() int {
-					return st.Version.Get()
-				}, func(_ int) {
+				ui.DynamicOn(func() string {
+					return fmt.Sprintf("%d:%s", st.Version.Get(), i18n.Current())
+				}, func(_ string) {
 					files := st.Files.Peek()
 					if len(files) == 0 {
-						ui.Text("No changed files").Style(theme.MutedSmall)
+						ui.Text(i18n.TPeek("hunkpicker_noFiles")).Style(theme.MutedSmall)
 						return
 					}
 					for _, e := range files {
@@ -722,12 +724,13 @@ func View(st *State) {
 						Version: st.Version.Get(),
 						Path:    st.SelectedPath.Get(),
 						Layout:  st.Layout.Get(),
+						Locale:  i18n.Current(),
 					}
 				}, func(k diffMountKey) {
 					files := st.Files.Peek()
 					if len(files) == 0 {
 						ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(16)).Children(func() {
-							ui.Text("No differences between left and right snapshots.").Style(theme.Muted)
+							ui.Text(i18n.TPeek("hunkpicker_noDiff")).Style(theme.Muted)
 						})
 						return
 					}
@@ -749,13 +752,13 @@ func View(st *State) {
 
 					ui.Row().Style(s.Width(s.Fill), s.Padding(6, 10), s.Gap(8), s.Align(s.Center)).Children(func() {
 						ui.Text(sel.Path).Style(theme.MonoSmall, s.Grow(1))
-						ui.Button("Revert selected lines").Style(s.Padding(3, 8), s.FontSize(11)).OnClick(func() {
+						ui.Button(i18n.TPeek("hunkpicker_revertLines")).Style(s.Padding(3, 8), s.FontSize(11)).OnClick(func() {
 							RevertSelectedLines(sel)
 						})
-						ui.Button("Revert file").Style(s.Padding(3, 8), s.FontSize(11)).OnClick(func() {
+						ui.Button(i18n.TPeek("hunkpicker_revertFile")).Style(s.Padding(3, 8), s.FontSize(11)).OnClick(func() {
 							RevertAllHunks(sel)
 						})
-						ui.Button("Restore file").Style(s.Padding(3, 8), s.FontSize(11)).OnClick(func() {
+						ui.Button(i18n.TPeek("hunkpicker_restoreFile")).Style(s.Padding(3, 8), s.FontSize(11)).OnClick(func() {
 							RestoreFile(sel)
 						})
 					})
@@ -793,22 +796,22 @@ func fileBadgeLabel(e *FileEntry) string {
 func renderNonTextCard(e *FileEntry) {
 	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(16), s.Gap(8)).Children(func() {
 		ui.Column().Style(theme.CardStyle, s.Width(s.Fill)).Children(func() {
-			title := "Non-text File"
+			title := i18n.TPeek("hunkpicker_nonText")
 			switch e.Kind {
 			case FileKindSymlink:
-				title = "Symbolic Link (Lstat)"
+				title = i18n.TPeek("hunkpicker_symLink")
 			case FileKindBinary:
-				title = "Binary / Non-UTF-8 File"
+				title = i18n.TPeek("diff_binaryTitle")
 			case FileKindModeOnly:
-				title = "File Permission Change"
+				title = i18n.TPeek("hunkpicker_modePerm")
 			case FileKindTooLarge:
-				title = "Large File (> 1 MiB)"
+				title = i18n.TPeek("diff_largeTitle")
 			}
 			ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Bold))
 			ui.Text(e.Path).Style(theme.MonoSmall)
 			ui.Text(e.Reason).Style(theme.Muted)
 			if e.Kind == FileKindSymlink {
-				ui.Text(fmt.Sprintf("Left link: %q → Right link: %q", e.LeftLink, e.RightLink)).Style(theme.MonoSmall)
+				ui.Text(i18n.TfPeek("hunkpicker_symlinkTarget", map[string]any{"left": e.LeftLink, "right": e.RightLink})).Style(theme.MonoSmall)
 			}
 		})
 	})

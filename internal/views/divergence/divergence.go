@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
@@ -160,6 +161,7 @@ type interdiffKey struct {
 	To      string
 	File    string
 	DiffVer int
+	Locale  string
 }
 
 // View renders the divergence triage modal inside ui.Dialog.
@@ -181,12 +183,12 @@ func View(st *State) {
 
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
 			ui.Column().Style(s.Gap(2)).Children(func() {
-				ui.Text("Resolve Divergent Change").Style(s.FontSize(16), s.FontWeight(s.Bold))
+				ui.Text(func() string { return i18n.T("divergence_title") }).Style(s.FontSize(16), s.FontWeight(s.Bold))
 				ui.Text(func() string {
-					return "Change " + shortChange(st.ChangeID.Get()) + " has multiple visible revisions"
+					return i18n.Tf("divergence_subtitle", map[string]any{"id": shortChange(st.ChangeID.Get())})
 				}).Style(theme.MutedSmall)
 			})
-			ui.Button("Close").Style(s.Padding(4, 10)).OnClick(func() {
+			ui.Button(func() string { return i18n.T("common_close") }).Style(s.Padding(4, 10)).OnClick(func() {
 				st.Open.Set(false)
 			})
 		})
@@ -196,10 +198,11 @@ func View(st *State) {
 		})
 
 		ui.Show(st.Loading.Get, func() {
-			ui.Text("Loading divergent copies…").Style(theme.Muted)
+			ui.Text(func() string { return i18n.T("divergence_loading") }).Style(theme.Muted)
 		})
 
 		ui.Dynamic(func() {
+			_ = i18n.Current()
 			copies := st.Copies.Get()
 			if len(copies) == 0 {
 				return
@@ -222,7 +225,7 @@ func View(st *State) {
 					}
 					subj := strings.TrimSpace(c.Description)
 					if subj == "" {
-						subj = "(no description set)"
+						subj = i18n.TPeek("common_noDescription")
 					} else if nl := strings.IndexByte(subj, '\n'); nl >= 0 {
 						subj = subj[:nl]
 					}
@@ -252,10 +255,10 @@ func View(st *State) {
 									ui.Text("@").Style(theme.Pill(theme.BadgeWorkspaceBG, theme.BadgeWorkspaceText))
 								}
 								if isSel {
-									ui.Text("selected").Style(theme.Pill(theme.BadgeLocalBMBG, theme.BadgeLocalBMText))
+									ui.Text(i18n.TPeek("divergence_selectedBadge")).Style(theme.Pill(theme.BadgeLocalBMBG, theme.BadgeLocalBMText))
 								}
 								if isCmp {
-									ui.Text("compare base").Style(theme.Pill(theme.BadgeRemoteBMBG, theme.BadgeRemoteBMText))
+									ui.Text(i18n.TPeek("divergence_compareBaseBadge")).Style(theme.Pill(theme.BadgeRemoteBMBG, theme.BadgeRemoteBMText))
 								}
 							})
 							ui.Text(subj).Style(s.FontSize(13), s.Ellipsis("…"))
@@ -272,7 +275,7 @@ func View(st *State) {
 						})
 
 						ui.Row().Style(s.Gap(4)).Children(func() {
-							ui.Button("Select").Style(s.Padding(2, 8), s.FontSize(11)).Disabled(isSel).OnClick(func() {
+							ui.Button(i18n.TPeek("divergence_select")).Style(s.Padding(2, 8), s.FontSize(11)).Disabled(isSel).OnClick(func() {
 								oldSel := st.SelectedCommitID.Peek()
 								st.SelectedCommitID.Set(c.CommitID)
 								nextCmp := st.CompareCommitID.Peek()
@@ -285,7 +288,7 @@ func View(st *State) {
 									st.OnSelectPair(nextCmp, c.CommitID)
 								}
 							})
-							ui.Button("Compare").Style(s.Padding(2, 8), s.FontSize(11)).Disabled(isCmp || isSel).OnClick(func() {
+							ui.Button(i18n.TPeek("divergence_compare")).Style(s.Padding(2, 8), s.FontSize(11)).Disabled(isCmp || isSel).OnClick(func() {
 								st.CompareCommitID.Set(c.CommitID)
 								targetSel := st.SelectedCommitID.Peek()
 								if targetSel != "" && st.OnSelectPair != nil {
@@ -306,12 +309,12 @@ func View(st *State) {
 					from := st.CompareCommitID.Get()
 					to := st.SelectedCommitID.Get()
 					if from == "" || to == "" {
-						return "Interdiff"
+						return i18n.T("divergence_interdiff")
 					}
-					return fmt.Sprintf("Interdiff (%s → %s)", shortChange(from), shortChange(to))
+					return i18n.Tf("divergence_interdiffPair", map[string]any{"from": shortChange(from), "to": shortChange(to)})
 				}).Style(theme.SectionHdr)
 				ui.Show(st.LoadingDiff.Get, func() {
-					ui.Text("Loading interdiff…").Style(theme.MutedSmall)
+					ui.Text(func() string { return i18n.T("divergence_loadingDiff") }).Style(theme.MutedSmall)
 				})
 			})
 
@@ -345,12 +348,13 @@ func View(st *State) {
 					To:      st.SelectedCommitID.Get(),
 					File:    st.SelectedFile.Get(),
 					DiffVer: st.DiffVersion.Get(),
+					Locale:  i18n.Current(),
 				}
 			}, func(_ interdiffKey) {
 				files := st.InterdiffFiles.Peek()
 				if len(files) == 0 {
 					if !st.Loading.Peek() && !st.LoadingDiff.Peek() {
-						ui.Text("No interdiff content between these copies.").Style(theme.Muted, s.Padding(8))
+						ui.Text(i18n.TPeek("divergence_noDiff")).Style(theme.Muted, s.Padding(8))
 					}
 					return
 				}
@@ -368,7 +372,7 @@ func View(st *State) {
 				if chosen.Patch == nil {
 					msg := chosen.Reason
 					if msg == "" {
-						msg = "No patch lines for " + chosen.DisplayPath()
+						msg = i18n.TfPeek("divergence_noPatch", map[string]any{"path": chosen.DisplayPath()})
 					}
 					ui.Text(msg).Style(theme.Muted, s.Padding(8))
 					return
@@ -389,7 +393,7 @@ func View(st *State) {
 
 		// Footer actions.
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-			ui.Button("Abandon Copy").Style(
+			ui.Button(func() string { return i18n.T("divergence_abandonCopy") }).Style(
 				s.Padding(4, 10),
 				s.TextColor(s.Palette.Danger),
 			).Disabled(func() bool {
@@ -403,10 +407,10 @@ func View(st *State) {
 			})
 
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Button("Keep Both").Style(s.Padding(4, 10)).OnClick(func() {
+				ui.Button(func() string { return i18n.T("divergence_keepBoth") }).Style(s.Padding(4, 10)).OnClick(func() {
 					st.Open.Set(false)
 				})
-				ui.Button("Converge").Style(
+				ui.Button(func() string { return i18n.T("divergence_converge") }).Style(
 					s.Padding(4, 12),
 					s.Background(s.Palette.Accent),
 					s.TextColor(s.Palette.AccentText),

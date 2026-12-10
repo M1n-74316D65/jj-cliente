@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 )
 
@@ -344,7 +345,7 @@ func (sess *Session) Handle(
 			if store != nil {
 				_ = store.Delete(uKey)
 			}
-			notice = "Previous username was rejected — please enter a username."
+			notice = i18n.TPeek("askpass_retryUsername")
 		}
 
 	case PromptPassword, PromptGeneric:
@@ -366,7 +367,7 @@ func (sess *Session) Handle(
 				if store != nil {
 					_ = store.Delete(sKey)
 				}
-				notice = "Previous credential was rejected — please enter a new credential."
+				notice = i18n.TPeek("askpass_retryCredential")
 			}
 		}
 	}
@@ -482,123 +483,125 @@ func View(st *State) {
 			s.Radius(10),
 		)
 
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-			ui.Column().Style(s.Gap(2)).Children(func() {
-				ui.Text(func() string {
-					switch st.Kind.Get() {
-					case PromptHostKeyYesNo:
-						return "SSH Host Key Verification"
-					case PromptUsername:
-						return "Authentication Required — Username"
-					case PromptPassword:
-						return "Authentication Required — Credential"
-					default:
-						return "Authentication Prompt"
-					}
-				}).Style(s.FontSize(16), s.FontWeight(s.Bold))
-				ui.Text(func() string {
-					host := st.Host.Get()
-					att := st.Attempt.Get()
-					max := st.maxAttempts()
-					if host != "" {
-						return fmt.Sprintf("Host: %s (attempt %d of %d)", host, att, max)
-					}
-					return fmt.Sprintf("Attempt %d of %d", att, max)
-				}).Style(theme.MutedSmall)
+		ui.DynamicOn(i18n.Locale.Get, func(string) {
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+				ui.Column().Style(s.Gap(2)).Children(func() {
+					ui.Text(func() string {
+						switch st.Kind.Get() {
+						case PromptHostKeyYesNo:
+							return i18n.T("askpass_hostKeyTitle")
+						case PromptUsername:
+							return i18n.T("askpass_usernameTitle")
+						case PromptPassword:
+							return i18n.T("askpass_passwordTitle")
+						default:
+							return i18n.T("askpass_genericTitle")
+						}
+					}).Style(s.FontSize(16), s.FontWeight(s.Bold))
+					ui.Text(func() string {
+						host := st.Host.Get()
+						att := st.Attempt.Get()
+						max := st.maxAttempts()
+						if host != "" {
+							return i18n.Tf("askpass_hostAttempt", map[string]any{"host": host, "att": att, "max": max})
+						}
+						return i18n.Tf("askpass_attempt", map[string]any{"att": att, "max": max})
+					}).Style(theme.MutedSmall)
+				})
+				ui.Button(i18n.TPeek("askpass_cancel")).Style(s.Padding(4, 10)).OnClick(st.CancelPrompt)
 			})
-			ui.Button("Cancel Auth").Style(s.Padding(4, 10)).OnClick(st.CancelPrompt)
-		})
 
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.MaxHeight(120),
-			s.Overflow(s.Scroll),
-			s.Padding(8, 10),
-			s.Background(s.Palette.Background),
-			s.BorderWidth(1),
-			s.BorderColor(s.Palette.Border),
-			s.Radius(6),
-		).Children(func() {
-			ui.Text(st.Prompt.Get).Style(theme.MonoSmall)
-		})
-
-		ui.Show(func() bool { return st.Notice.Get() != "" }, func() {
-			ui.Row().Style(
+			ui.Column().Style(
 				s.Width(s.Fill),
-				s.Padding(6, 10),
-				s.Background(theme.WarnBannerBG),
+				s.MaxHeight(120),
+				s.Overflow(s.Scroll),
+				s.Padding(8, 10),
+				s.Background(s.Palette.Background),
 				s.BorderWidth(1),
-				s.BorderColor(theme.WarnBannerBorder),
+				s.BorderColor(s.Palette.Border),
 				s.Radius(6),
 			).Children(func() {
-				ui.Text(st.Notice.Get).Style(s.FontSize(12))
+				ui.Text(st.Prompt.Get).Style(theme.MonoSmall)
 			})
-		})
 
-		ui.Show(func() bool { return st.Kind.Get() == PromptPassword }, func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-				ui.Text("Password / Passphrase / Token").Style(s.FontSize(12), s.FontWeight(s.Semibold))
-				ui.TextInput(st.Value).
-					Password(true).
-					Placeholder("Enter password, token, or passphrase…").
-					OnSubmit(func() {
-						st.SubmitValue(st.Value.Peek())
-					}).
-					Label("Askpass password input").
-					Style(s.Width(s.Fill))
-			})
-		})
-
-		ui.Show(func() bool {
-			k := st.Kind.Get()
-			return k == PromptUsername || k == PromptGeneric
-		}, func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-				ui.Text(func() string {
-					if st.Kind.Get() == PromptUsername {
-						return "Username"
-					}
-					return "Response"
-				}).Style(s.FontSize(12), s.FontWeight(s.Semibold))
-				ui.TextInput(st.Value).
-					Placeholder("Enter value…").
-					OnSubmit(func() {
-						st.SubmitValue(st.Value.Peek())
-					}).
-					Label("Askpass text input").
-					Style(s.Width(s.Fill))
-			})
-		})
-
-		ui.Show(func() bool { return st.Kind.Get() != PromptHostKeyYesNo }, func() {
-			ui.Checkbox(st.Remember, "Remember in system keychain")
-		})
-
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
-			ui.Show(func() bool { return st.Kind.Get() == PromptHostKeyYesNo }, func() {
-				ui.Row().Style(s.Gap(8)).Children(func() {
-					ui.Button("Reject (no)").Style(s.Padding(4, 12)).OnClick(func() {
-						st.SubmitValue("no")
-					})
-					ui.Button("Trust & Continue (yes)").Style(
-						s.Padding(4, 14),
-						s.Background(s.Palette.Accent),
-						s.TextColor(s.Palette.AccentText),
-						s.Radius(5),
-					).OnClick(func() {
-						st.SubmitValue("yes")
-					})
+			ui.Show(func() bool { return st.Notice.Get() != "" }, func() {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(6, 10),
+					s.Background(theme.WarnBannerBG),
+					s.BorderWidth(1),
+					s.BorderColor(theme.WarnBannerBorder),
+					s.Radius(6),
+				).Children(func() {
+					ui.Text(st.Notice.Get).Style(s.FontSize(12), s.TextColor(theme.WarnBannerText))
 				})
 			})
+
+			ui.Show(func() bool { return st.Kind.Get() == PromptPassword }, func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					ui.Text(i18n.TPeek("askpass_passwordLabel")).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+					ui.TextInput(st.Value).
+						Password(true).
+						Placeholder(i18n.TPeek("askpass_passwordPlaceholder")).
+						OnSubmit(func() {
+							st.SubmitValue(st.Value.Peek())
+						}).
+						Label("Askpass password input").
+						Style(s.Width(s.Fill))
+				})
+			})
+
+			ui.Show(func() bool {
+				k := st.Kind.Get()
+				return k == PromptUsername || k == PromptGeneric
+			}, func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					ui.Text(func() string {
+						if st.Kind.Get() == PromptUsername {
+							return i18n.T("askpass_username")
+						}
+						return i18n.T("askpass_response")
+					}).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+					ui.TextInput(st.Value).
+						Placeholder(i18n.TPeek("askpass_valuePlaceholder")).
+						OnSubmit(func() {
+							st.SubmitValue(st.Value.Peek())
+						}).
+						Label("Askpass text input").
+						Style(s.Width(s.Fill))
+				})
+			})
+
 			ui.Show(func() bool { return st.Kind.Get() != PromptHostKeyYesNo }, func() {
-				ui.Row().Style(s.Gap(8)).Children(func() {
-					ui.Button("Submit").Style(
-						s.Padding(4, 14),
-						s.Background(s.Palette.Accent),
-						s.TextColor(s.Palette.AccentText),
-						s.Radius(5),
-					).OnClick(func() {
-						st.SubmitValue(st.Value.Peek())
+				ui.Checkbox(st.Remember, i18n.TPeek("askpass_remember"))
+			})
+
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+				ui.Show(func() bool { return st.Kind.Get() == PromptHostKeyYesNo }, func() {
+					ui.Row().Style(s.Gap(8)).Children(func() {
+						ui.Button(i18n.TPeek("askpass_rejectNo")).Style(s.Padding(4, 12)).OnClick(func() {
+							st.SubmitValue("no")
+						})
+						ui.Button(i18n.TPeek("askpass_trustYes")).Style(
+							s.Padding(4, 14),
+							s.Background(s.Palette.Accent),
+							s.TextColor(s.Palette.AccentText),
+							s.Radius(5),
+						).OnClick(func() {
+							st.SubmitValue("yes")
+						})
+					})
+				})
+				ui.Show(func() bool { return st.Kind.Get() != PromptHostKeyYesNo }, func() {
+					ui.Row().Style(s.Gap(8)).Children(func() {
+						ui.Button(i18n.TPeek("askpass_submit")).Style(
+							s.Padding(4, 14),
+							s.Background(s.Palette.Accent),
+							s.TextColor(s.Palette.AccentText),
+							s.Radius(5),
+						).OnClick(func() {
+							st.SubmitValue(st.Value.Peek())
+						})
 					})
 				})
 			})

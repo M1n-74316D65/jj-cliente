@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 )
 
@@ -34,9 +35,9 @@ type Section struct {
 // Title returns a tab label for section i.
 func (sec Section) Title(i int) string {
 	if sec.CommitHex != "" {
-		return fmt.Sprintf("Commit %d (%s)", i+1, sec.CommitHex)
+		return i18n.TfPeek("msgeditor_commitTab", map[string]any{"index": i + 1, "id": sec.CommitHex})
 	}
-	return "Commit Message"
+	return i18n.TPeek("msgeditor_commitMessage")
 }
 
 // JJLines returns all JJ: metadata lines associated with this section (header,
@@ -265,7 +266,7 @@ type State struct {
 func NewState() *State {
 	return &State{
 		Open:      ui.NewSignal(false),
-		Title:     ui.NewSignal("Edit Description"),
+		Title:     ui.NewSignal(i18n.TPeek("msgeditor_defaultTitle")),
 		Subtitle:  ui.NewSignal(""),
 		ErrorMsg:  ui.NewSignal(""),
 		ActiveTab: ui.NewSignal(0),
@@ -381,6 +382,7 @@ func (st *State) triggerCancel() {
 type mountKey struct {
 	Version   int
 	ActiveTab int
+	Locale    string
 }
 
 // View renders the tabbed ui.editor modal dialog.
@@ -416,10 +418,10 @@ func View(st *State) {
 				})
 			})
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Button("Cancel").Style(s.Padding(5, 12)).OnClick(func() {
+				ui.Button(func() string { return i18n.T("common_cancel") }).Style(s.Padding(5, 12)).OnClick(func() {
 					st.Cancel()
 				})
-				ui.Button("Save").Style(
+				ui.Button(func() string { return i18n.T("common_save") }).Style(
 					s.Padding(5, 14),
 					s.Background(s.Palette.Accent),
 					s.TextColor(s.Palette.AccentText),
@@ -437,10 +439,11 @@ func View(st *State) {
 			return mountKey{
 				Version:   st.Version.Get(),
 				ActiveTab: st.ActiveTab.Get(),
+				Locale:    i18n.Current(),
 			}
 		}, func(k mountKey) {
 			if st.Doc == nil || len(st.Editors) == 0 {
-				ui.Text("No description sections loaded.").Style(theme.Muted)
+				ui.Text(i18n.TPeek("msgeditor_noSections")).Style(theme.Muted)
 				return
 			}
 			idx := k.ActiveTab

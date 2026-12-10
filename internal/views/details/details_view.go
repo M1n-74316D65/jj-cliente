@@ -9,6 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/describe"
@@ -33,19 +34,20 @@ func View(
 		s.BorderColor(s.Palette.Border),
 	).Children(func() {
 		ui.Dynamic(func() {
+			_ = i18n.Current()
 			errMsg := errSig.Get()
 			isLoading := loading.Get()
 			bundle := rev.Get()
 
 			if errMsg != "" && bundle == nil {
-				ui.Text("Failed to load revision details: "+errMsg).Style(s.TextColor(s.Palette.Danger), s.FontSize(12))
+				ui.Text(i18n.TfPeek("details_loadFailed", map[string]any{"err": errMsg})).Style(s.TextColor(s.Palette.Danger), s.FontSize(12))
 				return
 			}
 			if bundle == nil {
 				if isLoading {
-					ui.Text("Loading revision details…").Style(theme.Muted)
+					ui.Text(i18n.TPeek("details_loading")).Style(theme.Muted)
 				} else {
-					ui.Text("Select a revision to inspect its details and diff.").Style(theme.Muted)
+					ui.Text(i18n.TPeek("details_selectHint")).Style(theme.Muted)
 				}
 				return
 			}
@@ -65,14 +67,14 @@ func View(
 
 			// Header row: IDs + Copy actions + status badges.
 			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-				ui.Text("Change "+shortChange).Style(theme.Mono, s.FontWeight(s.Bold))
-				ui.Button("Copy Change ID").Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
+				ui.Text(i18n.TPeek("log_rowChange")+" "+shortChange).Style(theme.Mono, s.FontWeight(s.Bold))
+				ui.Button(i18n.TPeek("details_copyChangeID")).Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
 					if onCopy != nil {
 						onCopy(d.ChangeID)
 					}
 				})
 				ui.Text("Commit "+shortCommit).Style(theme.MonoSmall, theme.Muted)
-				ui.Button("Copy Commit ID").Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
+				ui.Button(i18n.TPeek("details_copyCommitID")).Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
 					if onCopy != nil {
 						onCopy(d.CommitID)
 					}
@@ -93,10 +95,10 @@ func View(
 				if d.IsRoot() {
 					ui.Text("root (immutable)").Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText))
 				} else if d.Immutable {
-					ui.Text("immutable").Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText))
+					ui.Text(i18n.TPeek("log_badgeImmutable")).Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText))
 				}
 				if d.Divergent {
-					divEl := ui.Text("divergent").Style(theme.Pill(theme.BadgeDivergentBG, theme.BadgeDivergentText))
+					divEl := ui.Text(i18n.TPeek("log_badgeDivergent")).Style(theme.Pill(theme.BadgeDivergentBG, theme.BadgeDivergentText))
 					if len(onResolveDivergence) > 0 && onResolveDivergence[0] != nil {
 						cb := onResolveDivergence[0]
 						divEl.OnClick(func() {
@@ -116,7 +118,7 @@ func View(
 					s.BorderColor(theme.DangerBannerBorder),
 					s.Radius(6),
 				).Children(func() {
-					ui.Text("Origin conflict: conflict introduced in this revision.").
+					ui.Text(i18n.TPeek("details_originConflict")).
 						Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
 				})
 			} else if d.IsInheritedConflict() {
@@ -128,7 +130,7 @@ func View(
 					s.BorderColor(theme.WarnBannerBorder),
 					s.Radius(6),
 				).Children(func() {
-					ui.Text("Inherited conflict: conflict propagated from a parent revision.").
+					ui.Text(i18n.TPeek("details_inheritedConflict")).
 						Style(s.TextColor(theme.WarnBannerText), s.FontSize(12))
 				})
 			}
@@ -147,7 +149,7 @@ func View(
 
 			if len(d.Parents) > 0 {
 				ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
-					ui.Text("Parents:").Style(theme.MutedSmall)
+					ui.Text(i18n.TPeek("details_parents")).Style(theme.MutedSmall)
 					for _, pid := range d.Parents {
 						parentID := pid
 						short := parentID
@@ -169,7 +171,7 @@ func View(
 
 			desc := strings.TrimRight(d.Description, "\r\n")
 			if desc == "" {
-				desc = "(no description set)"
+				desc = i18n.TPeek("common_noDescription")
 			}
 			ui.Text(desc).Style(
 				s.FontSize(13),

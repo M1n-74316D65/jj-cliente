@@ -11,6 +11,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
@@ -142,13 +143,16 @@ func View(st *State) {
 			ui.Text(func() string {
 				fp := st.FilePath.Get()
 				if fp == "" {
-					return "Annotate (no file selected)"
+					return i18n.T("annotate_noFile")
 				}
-				return fmt.Sprintf("Annotate: %s (%d lines)", fp, len(st.Lines.Get()))
+				return i18n.Tf("annotate_header", map[string]any{
+					"path":  fp,
+					"count": len(st.Lines.Get()),
+				})
 			}).Style(theme.SectionHdr)
 
 			ui.Show(st.Loading.Get, func() {
-				ui.Text("Loading annotations…").Style(theme.MutedSmall)
+				ui.Text(func() string { return i18n.T("annotate_loading") }).Style(theme.MutedSmall)
 			})
 		})
 
@@ -195,7 +199,7 @@ func View(st *State) {
 					s.BorderWidth(0, 0, 1, 0),
 					s.BorderColor(theme.WarnBannerBorder),
 				).Children(func() {
-					ui.Text("Annotate Unavailable").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(theme.WarnBannerText))
+					ui.Text(func() string { return i18n.T("annotate_unavailable") }).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(theme.WarnBannerText))
 					ui.Text(st.DisabledReason.Get).Style(s.FontSize(12), s.TextColor(theme.WarnBannerText))
 				})
 			})
@@ -207,7 +211,7 @@ func View(st *State) {
 			ui.Show(func() bool {
 				return st.DisabledReason.Get() == "" && st.ErrMsg.Get() == "" && len(st.Lines.Get()) == 0 && !st.Loading.Get()
 			}, func() {
-				ui.Text("Select a file with content in this revision to view annotations.").Style(theme.Muted, s.Padding(12))
+				ui.Text(func() string { return i18n.T("annotate_empty") }).Style(theme.Muted, s.Padding(12))
 			})
 
 			ui.Show(func() bool {

@@ -9,6 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 )
 
@@ -203,12 +204,12 @@ func View(st *State) {
 }
 
 func renderCard(st *State, it Item) {
-	bg, border, fg := theme.InfoBannerBG, theme.InfoBannerBorder, s.Palette.Text
+	bg, border, fg := theme.InfoBannerBG, theme.InfoBannerBorder, theme.InfoBannerText
 	switch it.Severity {
 	case SeverityWarn:
-		bg, border, fg = theme.WarnBannerBG, theme.WarnBannerBorder, s.Palette.Warning
+		bg, border, fg = theme.WarnBannerBG, theme.WarnBannerBorder, theme.WarnBannerText
 	case SeverityError:
-		bg, border, fg = theme.DangerBannerBG, theme.DangerBannerBorder, s.Palette.Danger
+		bg, border, fg = theme.DangerBannerBG, theme.DangerBannerBorder, theme.DangerBannerText
 	}
 
 	ui.Row().Style(
@@ -237,7 +238,7 @@ func renderCard(st *State, it Item) {
 		}
 
 		id := it.ID
-		ui.Button("Dismiss").
+		ui.Button(func() string { return i18n.T("common_dismiss") }).
 			Label("Dismiss notification").
 			Style(s.Padding(3, 6), s.FontSize(11)).
 			OnClick(func() {

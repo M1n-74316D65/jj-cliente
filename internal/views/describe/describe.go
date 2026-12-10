@@ -7,6 +7,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 )
 
@@ -170,11 +171,11 @@ func (st *State) BindRevision(b *repo.RevisionBundle, readOnlyAtOp bool) {
 
 	switch {
 	case readOnlyAtOp:
-		readOnlyReason = "Read-only historical operation view"
+		readOnlyReason = i18n.TPeek("describe_roAtOp")
 	case d.IsRoot():
-		readOnlyReason = "Root commit description cannot be edited"
+		readOnlyReason = i18n.TPeek("describe_roRoot")
 	case d.Immutable:
-		readOnlyReason = "Immutable commit description cannot be edited"
+		readOnlyReason = i18n.TPeek("describe_roImmutable")
 	default:
 		canEdit = true
 	}
@@ -191,7 +192,7 @@ func (st *State) BindRevision(b *repo.RevisionBundle, readOnlyAtOp bool) {
 		st.activeRawBase = d.Description
 		readOnlyDesc = strings.TrimRight(d.Description, "\r\n")
 		if readOnlyDesc == "" {
-			readOnlyDesc = "(no description set)"
+			readOnlyDesc = i18n.TPeek("common_noDescription")
 		}
 		nextDraft = ""
 		dirty = false
@@ -451,82 +452,84 @@ func View(st *State) {
 			})
 
 			ui.Show(st.CanEdit.Get, func() {
-				ui.TextArea(st.DraftText).
-					Lines(3, 8).
-					Placeholder("Describe this revision…").
-					OnSubmit(func() {
-						st.Commit()
-					}).
-					OnTextKey(func(k ui.TextKey) bool {
-						if k.Key == ui.KeyS && k.Mods == ui.Cmd {
-							st.SaveDescribe()
-							return true
-						}
-						return false
-					}).
-					Label("Revision description").
-					Ref(&st.InputEl)
+				ui.DynamicOn(i18n.Locale.Get, func(string) {
+					ui.TextArea(st.DraftText).
+						Lines(3, 8).
+						Placeholder(i18n.TPeek("describe_placeholder")).
+						OnSubmit(func() {
+							st.Commit()
+						}).
+						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyS && k.Mods == ui.Cmd {
+								st.SaveDescribe()
+								return true
+							}
+							return false
+						}).
+						Label("Revision description").
+						Ref(&st.InputEl)
 
-				ui.Show(st.ExternalConflict.Get, func() {
+					ui.Show(st.ExternalConflict.Get, func() {
+						ui.Row().Style(
+							s.Padding(6, 8),
+							s.Gap(8),
+							s.Align(s.Center),
+							s.Justify(s.SpaceBetween),
+							s.Background(s.Palette.Background),
+							s.BorderWidth(1),
+							s.BorderColor(s.Palette.Warning),
+							s.Radius(6),
+						).Children(func() {
+							ui.Text(i18n.TPeek("describe_externalConflict")).Style(
+								s.FontSize(12),
+								s.TextColor(s.Palette.Text),
+							)
+							ui.Row().Style(s.Gap(6)).Children(func() {
+								ui.Button(i18n.TPeek("describe_useTheirs")).Style(s.Padding(2, 8), s.FontSize(12)).OnClick(func() {
+									st.UseTheirs()
+								})
+								ui.Button(i18n.TPeek("describe_keepMine")).Style(
+									s.Padding(2, 8),
+									s.FontSize(12),
+									s.Background(s.Palette.Accent),
+									s.TextColor(s.Palette.AccentText),
+									s.Radius(5),
+								).OnClick(func() {
+									st.KeepMine()
+								})
+							})
+						})
+					})
+
 					ui.Row().Style(
-						s.Padding(6, 8),
 						s.Gap(8),
 						s.Align(s.Center),
 						s.Justify(s.SpaceBetween),
-						s.Background(s.Palette.Background),
-						s.BorderWidth(1),
-						s.BorderColor(s.Palette.Warning),
-						s.Radius(6),
 					).Children(func() {
-						ui.Text("Description changed externally while editing").Style(
-							s.FontSize(12),
-							s.TextColor(s.Palette.Text),
-						)
-						ui.Row().Style(s.Gap(6)).Children(func() {
-							ui.Button("Use Theirs").Style(s.Padding(2, 8), s.FontSize(12)).OnClick(func() {
-								st.UseTheirs()
+						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.Show(st.Dirty.Get, func() {
+								ui.Text(i18n.TPeek("describe_unsavedDraft")).Style(
+									s.FontSize(11),
+									s.TextColor(s.Palette.TextMuted),
+								)
 							})
-							ui.Button("Keep Mine").Style(
+						})
+						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.Button(i18n.TPeek("describe_saveBtn")).Style(
+								s.Padding(2, 8),
+								s.FontSize(12),
+							).OnClick(func() {
+								st.SaveDescribe()
+							})
+							ui.Button(i18n.TPeek("describe_commitBtn")).Style(
 								s.Padding(2, 8),
 								s.FontSize(12),
 								s.Background(s.Palette.Accent),
 								s.TextColor(s.Palette.AccentText),
 								s.Radius(5),
-							).OnClick(func() {
-								st.KeepMine()
+							).Disabled(func() bool { return !st.CanCommit.Get() }).OnClick(func() {
+								st.Commit()
 							})
-						})
-					})
-				})
-
-				ui.Row().Style(
-					s.Gap(8),
-					s.Align(s.Center),
-					s.Justify(s.SpaceBetween),
-				).Children(func() {
-					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-						ui.Show(st.Dirty.Get, func() {
-							ui.Text("Unsaved draft").Style(
-								s.FontSize(11),
-								s.TextColor(s.Palette.TextMuted),
-							)
-						})
-					})
-					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-						ui.Button("Describe (⌘S)").Style(
-							s.Padding(2, 8),
-							s.FontSize(12),
-						).OnClick(func() {
-							st.SaveDescribe()
-						})
-						ui.Button("Commit @ (⌘↵)").Style(
-							s.Padding(2, 8),
-							s.FontSize(12),
-							s.Background(s.Palette.Accent),
-							s.TextColor(s.Palette.AccentText),
-							s.Radius(5),
-						).Disabled(func() bool { return !st.CanCommit.Get() }).OnClick(func() {
-							st.Commit()
 						})
 					})
 				})

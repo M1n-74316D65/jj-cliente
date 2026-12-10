@@ -16,6 +16,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
@@ -272,7 +273,7 @@ func (st *State) updateBehindWarning() {
 			names = append(names, b.Name)
 		}
 	}
-	st.BehindWarning.Set("Remote updates detected for: " + strings.Join(names, ", "))
+	st.BehindWarning.Set(i18n.TfPeek("remotes_behindWarn", map[string]any{"names": strings.Join(names, ", ")}))
 }
 
 func (st *State) remoteOptions() []string {
@@ -393,7 +394,7 @@ func (st *State) TriggerFetch() {
 	cancel := st.OnRunFetch(args, func(line string) {
 		st.onStreamLine(seq, line)
 	}, func(res repo.WriteResult) {
-		st.onStreamDone(seq, "Fetch completed.", res)
+		st.onStreamDone(seq, i18n.TPeek("remotes_fetchDone"), res)
 	})
 
 	st.mu.Lock()
@@ -448,7 +449,7 @@ func (st *State) TriggerPreviewPush() {
 
 		if res.Err != nil {
 			if errors.Is(res.Err, context.Canceled) {
-				st.ErrMsg.Set("Cancelled")
+				st.ErrMsg.Set(i18n.TPeek("remotes_cancelled"))
 				return
 			}
 			ref := ClassifyPushRefusal(res.Err, combined)
@@ -462,7 +463,7 @@ func (st *State) TriggerPreviewPush() {
 		}
 
 		if combined == "" {
-			combined = "Nothing changed (dry-run)."
+			combined = i18n.TPeek("remotes_dryRunUnchanged")
 		}
 		st.PreviewText.Set(combined)
 		if warn := DetectDryRunBehindWarning(combined); warn != "" {
@@ -513,7 +514,7 @@ func (st *State) TriggerConfirmPush() {
 	cancel := st.OnRunPush(opts, func(line string) {
 		st.onStreamLine(seq, line)
 	}, func(res repo.WriteResult) {
-		st.onStreamDone(seq, "Push completed.", res)
+		st.onStreamDone(seq, i18n.TPeek("remotes_pushDone"), res)
 	})
 
 	st.mu.Lock()
@@ -559,8 +560,9 @@ func (st *State) onStreamDone(seq uint64, successLine string, res repo.WriteResu
 	if res.Err != nil {
 		st.Progress.Set(0)
 		if errors.Is(res.Err, context.Canceled) {
-			st.ErrMsg.Set("Cancelled")
-			st.appendLogLine("Cancelled.")
+			cancelTxt := i18n.TPeek("remotes_cancelled")
+			st.ErrMsg.Set(cancelTxt)
+			st.appendLogLine(cancelTxt + ".")
 			st.Phase.Set(PhaseConfigure)
 			return
 		}
@@ -758,10 +760,10 @@ func DetectBehindBookmarks(remote string, bms []jj.BookmarkRef) []jj.BookmarkRef
 func DetectDryRunBehindWarning(stderr string) string {
 	lower := strings.ToLower(stderr)
 	if strings.Contains(lower, "backwards") || strings.Contains(lower, "sideways") {
-		return "Dry-run shows bookmark moving backwards or sideways. Consider fetching or moving bookmarks first."
+		return i18n.TPeek("remotes_backwardsWarn")
 	}
 	if strings.Contains(lower, "stale info") {
-		return "Remote bookmark info may be stale — fetch before pushing."
+		return i18n.TPeek("remotes_staleWarn")
 	}
 	return ""
 }
@@ -807,305 +809,309 @@ func View(st *State) {
 			s.Radius(10),
 		)
 
-		// Header + Close button.
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-			ui.Column().Style(s.Gap(2)).Children(func() {
-				ui.Text(func() string {
-					if st.Mode.Get() == ModePush {
-						return "Git Push"
-					}
-					return "Git Fetch"
-				}).Style(s.FontSize(16), s.FontWeight(s.Bold))
-				ui.Text(func() string {
-					r := st.SelectedRemote.Get()
-					if r == "" {
-						r = "default remote"
-					}
-					if st.Mode.Get() == ModePush {
-						return "Preview changes with --dry-run, inspect refusals, and stream push progress (" + r + ")"
-					}
-					return "Download remote bookmarks and commits (" + r + ")"
-				}).Style(theme.MutedSmall)
-			})
-			ui.Row().Style(s.Gap(6)).Children(func() {
-				if st.OnRefreshRemotes != nil {
-					ui.Button("Reload Remotes").Style(s.Padding(4, 8), s.FontSize(11)).
-						Disabled(func() bool { return st.Running.Get() || st.LoadingRemotes.Get() }).
-						OnClick(func() {
-							st.OnRefreshRemotes()
-						})
-				}
-				ui.Button("Close").Style(s.Padding(4, 10)).OnClick(func() {
-					st.CancelActive()
-					st.Open.Set(false)
+		ui.DynamicOn(i18n.Locale.Get, func(string) {
+			// Header + Close button.
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+				ui.Column().Style(s.Gap(2)).Children(func() {
+					ui.Text(func() string {
+						if st.Mode.Get() == ModePush {
+							return i18n.T("remotes_pushTitle")
+						}
+						return i18n.T("remotes_fetchTitle")
+					}).Style(s.FontSize(16), s.FontWeight(s.Bold))
+					ui.Text(func() string {
+						r := st.SelectedRemote.Get()
+						if r == "" {
+							r = i18n.T("remotes_defaultRemote")
+						}
+						if st.Mode.Get() == ModePush {
+							return i18n.Tf("remotes_descPush", map[string]any{"remote": r})
+						}
+						return i18n.Tf("remotes_descFetch", map[string]any{"remote": r})
+					}).Style(theme.MutedSmall)
 				})
-			})
-		})
-
-		// Mode switch.
-		ui.Segmented(st.Mode, "Fetch", "Push").
-			FillEqually().
-			Label("Remote mode").
-			Disabled(func() bool { return st.Running.Get() })
-
-		ui.Column().Style(s.Width(s.Fill), s.MaxHeight(340), s.Overflow(s.Scroll), s.Gap(8)).Children(func() {
-			// Remote selector row.
-			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-				ui.Column().Style(s.Gap(3), s.Grow(1)).Children(func() {
-					ui.Text("Remote").Style(s.FontSize(12), s.FontWeight(s.Semibold))
-					ui.Select(st.SelectedRemote, st.remoteOptions).
-						Label("Select Git remote").
-						Disabled(func() bool {
-							return st.Running.Get() || (st.Mode.Get() == ModeFetch && st.AllRemotes.Get())
-						})
-				})
-				ui.Show(func() bool { return st.Mode.Get() == ModeFetch }, func() {
-					ui.Column().Style(s.Padding(16, 0, 0, 0)).Children(func() {
-						ui.Checkbox(st.AllRemotes, "All remotes (--all-remotes)").
-							Disabled(func() bool { return st.Running.Get() })
+				ui.Row().Style(s.Gap(6)).Children(func() {
+					if st.OnRefreshRemotes != nil {
+						ui.Button(i18n.TPeek("remotes_reload")).Style(s.Padding(4, 8), s.FontSize(11)).
+							Disabled(func() bool { return st.Running.Get() || st.LoadingRemotes.Get() }).
+							OnClick(func() {
+								st.OnRefreshRemotes()
+							})
+					}
+					ui.Button(i18n.TPeek("common_close")).Style(s.Padding(4, 10)).OnClick(func() {
+						st.CancelActive()
+						st.Open.Set(false)
 					})
 				})
 			})
 
-			// Mode-specific configuration controls.
-			ui.Show(func() bool { return st.Mode.Get() == ModeFetch }, func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-					ui.Checkbox(st.FetchTracked, "Only tracked bookmarks & tags (--tracked)").
-						Disabled(func() bool { return st.Running.Get() })
-					ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-						ui.Text("Branches filter (optional, space-separated -b patterns)").Style(s.FontSize(12), s.FontWeight(s.Semibold))
-						ui.TextInput(st.FetchBranchFilter).
-							Placeholder("e.g. main release/* (empty = default refspecs)").
-							Label("Fetch branch filter").
-							Style(s.Width(s.Fill))
+			// Mode switch.
+			ui.Segmented(st.Mode, i18n.TPeek("remotes_modeFetch"), i18n.TPeek("remotes_modePush")).
+				FillEqually().
+				Label("Remote mode").
+				Disabled(func() bool { return st.Running.Get() })
+
+			ui.Column().Style(s.Width(s.Fill), s.MaxHeight(340), s.Overflow(s.Scroll), s.Gap(8)).Children(func() {
+				// Remote selector row.
+				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+					ui.Column().Style(s.Gap(3), s.Grow(1)).Children(func() {
+						ui.Text(i18n.TPeek("remotes_remote")).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+						ui.Select(st.SelectedRemote, st.remoteOptions).
+							Label("Select Git remote").
+							Disabled(func() bool {
+								return st.Running.Get() || (st.Mode.Get() == ModeFetch && st.AllRemotes.Get())
+							})
 					})
-				})
-			})
-
-			ui.Show(func() bool { return st.Mode.Get() == ModePush }, func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-					ui.Text("Push scope").Style(s.FontSize(12), s.FontWeight(s.Semibold))
-					ui.Segmented(st.PushScopeIdx, "Default", "Bookmark", "Tracked (--tracked)", "All (--all)").
-						FillEqually().
-						Label("Push scope").
-						Disabled(func() bool { return st.Running.Get() })
-
-					ui.Show(func() bool { return st.PushScopeIdx.Get() == ScopeBookmark }, func() {
-						ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-							ui.Text("Local bookmark").Style(s.FontSize(12), s.FontWeight(s.Semibold))
-							ui.Select(st.SelectedBookmark, st.bookmarkOptions).
-								Label("Select bookmark to push").
+					ui.Show(func() bool { return st.Mode.Get() == ModeFetch }, func() {
+						ui.Column().Style(s.Padding(16, 0, 0, 0)).Children(func() {
+							ui.Checkbox(st.AllRemotes, i18n.TPeek("remotes_allRemotes")).
 								Disabled(func() bool { return st.Running.Get() })
 						})
 					})
+				})
 
-					ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Wrap(true)).Children(func() {
-						ui.Checkbox(st.PushDeleted, "Deleted (--deleted)").
+				// Mode-specific configuration controls.
+				ui.Show(func() bool { return st.Mode.Get() == ModeFetch }, func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+						ui.Checkbox(st.FetchTracked, i18n.TPeek("remotes_fetchTracked")).
 							Disabled(func() bool { return st.Running.Get() })
-						ui.Checkbox(st.AllowEmptyDesc, "Allow empty description").
+						ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+							ui.Text(i18n.TPeek("remotes_branchFilterLabel")).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+							ui.TextInput(st.FetchBranchFilter).
+								Placeholder(i18n.TPeek("remotes_branchFilterPlaceholder")).
+								Label("Fetch branch filter").
+								Style(s.Width(s.Fill))
+						})
+					})
+				})
+
+				ui.Show(func() bool { return st.Mode.Get() == ModePush }, func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+						ui.Text(i18n.TPeek("remotes_pushScope")).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+						ui.Segmented(st.PushScopeIdx, i18n.TPeek("remotes_scopeDefault"), i18n.TPeek("remotes_scopeBookmark"), i18n.TPeek("remotes_scopeTracked"), i18n.TPeek("remotes_scopeAll")).
+							FillEqually().
+							Label("Push scope").
 							Disabled(func() bool { return st.Running.Get() })
-						ui.Checkbox(st.AllowPrivate, "Allow private commits").
-							Disabled(func() bool { return st.Running.Get() })
-						ui.Checkbox(st.AllowConflicts, "Allow conflicted commits").
-							Disabled(func() bool { return st.Running.Get() })
+
+						ui.Show(func() bool { return st.PushScopeIdx.Get() == ScopeBookmark }, func() {
+							ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+								ui.Text(i18n.TPeek("remotes_localBookmark")).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+								ui.Select(st.SelectedBookmark, st.bookmarkOptions).
+									Label("Select bookmark to push").
+									Disabled(func() bool { return st.Running.Get() })
+							})
+						})
+
+						ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Wrap(true)).Children(func() {
+							ui.Checkbox(st.PushDeleted, i18n.TPeek("remotes_pushDeleted")).
+								Disabled(func() bool { return st.Running.Get() })
+							ui.Checkbox(st.AllowEmptyDesc, i18n.TPeek("remotes_allowEmptyDesc")).
+								Disabled(func() bool { return st.Running.Get() })
+							ui.Checkbox(st.AllowPrivate, i18n.TPeek("remotes_allowPrivate")).
+								Disabled(func() bool { return st.Running.Get() })
+							ui.Checkbox(st.AllowConflicts, i18n.TPeek("remotes_allowConflicts")).
+								Disabled(func() bool { return st.Running.Get() })
+						})
+					})
+				})
+
+				// Behind-remote / move bookmark warning banner.
+				ui.Show(func() bool { return st.Mode.Get() == ModePush && st.BehindWarning.Get() != "" }, func() {
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(8, 10),
+						s.Gap(8),
+						s.Align(s.Center),
+						s.Justify(s.SpaceBetween),
+						s.Background(theme.WarnBannerBG),
+						s.BorderWidth(1),
+						s.BorderColor(theme.WarnBannerBorder),
+						s.Radius(6),
+					).Children(func() {
+						ui.Text(st.BehindWarning.Get).Style(s.FontSize(12), s.TextColor(theme.WarnBannerText), s.Grow(1), s.Width(s.Fill))
+						ui.Row().Style(s.Gap(6)).Children(func() {
+							ui.Button(i18n.TPeek("remotes_fetchFirst")).Style(s.Padding(3, 8), s.FontSize(11)).
+								Disabled(func() bool { return st.Running.Get() }).
+								OnClick(st.FetchFirst)
+							if st.OnMoveBookmark != nil {
+								ui.Show(func() bool { return strings.TrimSpace(st.SelectedBookmark.Get()) != "" }, func() {
+									ui.Button(i18n.TPeek("remotes_moveBookmarkWC")).Style(s.Padding(3, 8), s.FontSize(11)).
+										Disabled(func() bool { return st.Running.Get() }).
+										OnClick(func() {
+											if bm := strings.TrimSpace(st.SelectedBookmark.Peek()); bm != "" {
+												st.OnMoveBookmark(bm, "@")
+											}
+										})
+								})
+							}
+						})
+					})
+				})
+
+				// Dry-run preview box in Push mode.
+				ui.Show(func() bool {
+					return st.Mode.Get() == ModePush && (st.PreviewLoading.Get() || st.PreviewText.Get() != "")
+				}, func() {
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.MaxHeight(130),
+						s.Overflow(s.Scroll),
+						s.Padding(8, 10),
+						s.Gap(4),
+						s.Background(s.Palette.Background),
+						s.BorderWidth(1),
+						s.BorderColor(s.Palette.Border),
+						s.Radius(6),
+					).Children(func() {
+						ui.Text(i18n.TPeek("remotes_dryRunPreview")).Style(s.FontSize(11), s.FontWeight(s.Semibold))
+						ui.Text(func() string {
+							if st.PreviewLoading.Get() {
+								return i18n.T("remotes_runningDryRun")
+							}
+							return st.PreviewText.Get()
+						}).Style(theme.MonoSmall)
+					})
+				})
+
+				// Progress bar and streaming stderr output.
+				ui.Show(func() bool {
+					return st.Running.Get() || len(st.LogLines.Get()) > 0
+				}, func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+						ui.ProgressBar(st.Progress.Get).Style(s.Width(s.Fill))
+						ui.Column().Style(
+							s.Width(s.Fill),
+							s.Height(90),
+							s.Overflow(s.Scroll),
+							s.Padding(6, 10),
+							s.Gap(2),
+							s.Background(s.Palette.Background),
+							s.BorderWidth(1),
+							s.BorderColor(s.Palette.Border),
+							s.Radius(6),
+						).Children(func() {
+							ui.Dynamic(func() {
+								_ = i18n.Current()
+								lines := st.LogLines.Get()
+								if len(lines) == 0 {
+									ui.Text(i18n.TPeek("remotes_waitingOutput")).Style(theme.MutedSmall)
+									return
+								}
+								for _, line := range lines {
+									ui.Text(line).Style(theme.MonoSmall)
+								}
+							})
+						})
 					})
 				})
 			})
 
-			// Behind-remote / move bookmark warning banner.
-			ui.Show(func() bool { return st.Mode.Get() == ModePush && st.BehindWarning.Get() != "" }, func() {
-				ui.Row().Style(
+			// Error & Smart Push Refusal Banner (always visible above footer).
+			ui.Show(func() bool { return st.ErrMsg.Get() != "" }, func() {
+				ui.Column().Style(
 					s.Width(s.Fill),
 					s.Padding(8, 10),
-					s.Gap(8),
-					s.Align(s.Center),
-					s.Justify(s.SpaceBetween),
-					s.Background(theme.WarnBannerBG),
+					s.Gap(6),
+					s.Background(theme.BadgeConflictBG),
 					s.BorderWidth(1),
-					s.BorderColor(theme.WarnBannerBorder),
+					s.BorderColor(s.Palette.Danger),
 					s.Radius(6),
 				).Children(func() {
-					ui.Text(st.BehindWarning.Get).Style(s.FontSize(12), s.Grow(1), s.Width(s.Fill))
-					ui.Row().Style(s.Gap(6)).Children(func() {
-						ui.Button("Fetch first").Style(s.Padding(3, 8), s.FontSize(11)).
-							Disabled(func() bool { return st.Running.Get() }).
-							OnClick(st.FetchFirst)
-						if st.OnMoveBookmark != nil {
-							ui.Show(func() bool { return strings.TrimSpace(st.SelectedBookmark.Get()) != "" }, func() {
-								ui.Button("Move bookmark to @").Style(s.Padding(3, 8), s.FontSize(11)).
+					ui.Column().Style(s.Width(s.Fill), s.MaxHeight(64), s.Overflow(s.Scroll)).Children(func() {
+						ui.Text(st.ErrMsg.Get).Style(s.FontSize(12), s.TextColor(theme.DangerBannerText))
+					})
+					ui.Dynamic(func() {
+						_ = i18n.Current()
+						ref := st.Refusal.Get()
+						switch ref.Kind {
+						case RefusalEmptyDesc:
+							ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+								ui.Button(i18n.TPeek("remotes_pushEmptyDescBtn")).
+									Style(s.Padding(3, 10), s.FontSize(11), s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText)).
 									Disabled(func() bool { return st.Running.Get() }).
+									OnClick(st.ApplyAllowEmptyDescAndPush)
+								ui.Button(i18n.TPeek("remotes_describeFirst")).
+									Style(s.Padding(3, 10), s.FontSize(11)).
 									OnClick(func() {
-										if bm := strings.TrimSpace(st.SelectedBookmark.Peek()); bm != "" {
-											st.OnMoveBookmark(bm, "@")
+										st.Open.Set(false)
+										if st.OnDescribeCommit != nil {
+											st.OnDescribeCommit(ref.CommitID)
 										}
 									})
+							})
+						case RefusalPrivate:
+							ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+								if ref.CommitID != "" && st.OnSelectCommit != nil {
+									ui.Button(i18n.TPeek("remotes_inspectCommit")).Style(s.Padding(3, 10), s.FontSize(11)).OnClick(func() {
+										st.Open.Set(false)
+										st.OnSelectCommit(ref.CommitID)
+									})
+								}
+								ui.Button(i18n.TPeek("remotes_pushPrivateBtn")).
+									Style(s.Padding(3, 10), s.FontSize(11)).
+									Disabled(func() bool { return st.Running.Get() }).
+									OnClick(st.ApplyAllowPrivateAndPush)
+							})
+						case RefusalConflicts:
+							ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+								if ref.CommitID != "" && st.OnSelectCommit != nil {
+									ui.Button(i18n.TPeek("remotes_inspectCommit")).Style(s.Padding(3, 10), s.FontSize(11)).OnClick(func() {
+										st.Open.Set(false)
+										st.OnSelectCommit(ref.CommitID)
+									})
+								}
+								ui.Button(i18n.TPeek("remotes_pushConflictsBtn")).
+									Style(s.Padding(3, 10), s.FontSize(11)).
+									Disabled(func() bool { return st.Running.Get() }).
+									OnClick(st.ApplyAllowConflictsAndPush)
+							})
+						case RefusalBehindOrRejected:
+							ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+								ui.Button(i18n.TPeek("remotes_fetchFirst")).
+									Style(s.Padding(3, 10), s.FontSize(11), s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText)).
+									Disabled(func() bool { return st.Running.Get() }).
+									OnClick(st.FetchFirst)
 							})
 						}
 					})
 				})
 			})
 
-			// Dry-run preview box in Push mode.
-			ui.Show(func() bool {
-				return st.Mode.Get() == ModePush && (st.PreviewLoading.Get() || st.PreviewText.Get() != "")
-			}, func() {
-				ui.Column().Style(
-					s.Width(s.Fill),
-					s.MaxHeight(130),
-					s.Overflow(s.Scroll),
-					s.Padding(8, 10),
-					s.Gap(4),
-					s.Background(s.Palette.Background),
-					s.BorderWidth(1),
-					s.BorderColor(s.Palette.Border),
-					s.Radius(6),
-				).Children(func() {
-					ui.Text("Dry-Run Preview (--dry-run)").Style(s.FontSize(11), s.FontWeight(s.Semibold))
-					ui.Text(func() string {
-						if st.PreviewLoading.Get() {
-							return "Running jj git push --dry-run…"
-						}
-						return st.PreviewText.Get()
-					}).Style(theme.MonoSmall)
-				})
-			})
-
-			// Progress bar and streaming stderr output.
-			ui.Show(func() bool {
-				return st.Running.Get() || len(st.LogLines.Get()) > 0
-			}, func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					ui.ProgressBar(st.Progress.Get).Style(s.Width(s.Fill))
-					ui.Column().Style(
-						s.Width(s.Fill),
-						s.Height(90),
-						s.Overflow(s.Scroll),
-						s.Padding(6, 10),
-						s.Gap(2),
-						s.Background(s.Palette.Background),
-						s.BorderWidth(1),
-						s.BorderColor(s.Palette.Border),
-						s.Radius(6),
-					).Children(func() {
-						ui.Dynamic(func() {
-							lines := st.LogLines.Get()
-							if len(lines) == 0 {
-								ui.Text("Waiting for remote output…").Style(theme.MutedSmall)
-								return
-							}
-							for _, line := range lines {
-								ui.Text(line).Style(theme.MonoSmall)
-							}
-						})
+			// Footer actions.
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+				ui.Show(func() bool { return st.Running.Get() || st.PreviewLoading.Get() }, func() {
+					ui.Button(i18n.TPeek("common_cancel")).Style(s.Padding(4, 12)).OnClick(func() {
+						st.CancelActive()
 					})
 				})
-			})
-		})
-
-		// Error & Smart Push Refusal Banner (always visible above footer).
-		ui.Show(func() bool { return st.ErrMsg.Get() != "" }, func() {
-			ui.Column().Style(
-				s.Width(s.Fill),
-				s.Padding(8, 10),
-				s.Gap(6),
-				s.Background(theme.BadgeConflictBG),
-				s.BorderWidth(1),
-				s.BorderColor(s.Palette.Danger),
-				s.Radius(6),
-			).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.MaxHeight(64), s.Overflow(s.Scroll)).Children(func() {
-					ui.Text(st.ErrMsg.Get).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+				ui.Show(func() bool { return !st.Running.Get() && !st.PreviewLoading.Get() }, func() {
+					ui.Button(i18n.TPeek("common_done")).Style(s.Padding(4, 12)).OnClick(func() {
+						st.Open.Set(false)
+					})
 				})
-				ui.Dynamic(func() {
-					ref := st.Refusal.Get()
-					switch ref.Kind {
-					case RefusalEmptyDesc:
-						ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-							ui.Button("Push with --allow-empty-description").
-								Style(s.Padding(3, 10), s.FontSize(11), s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText)).
-								Disabled(func() bool { return st.Running.Get() }).
-								OnClick(st.ApplyAllowEmptyDescAndPush)
-							ui.Button("Describe first").
-								Style(s.Padding(3, 10), s.FontSize(11)).
-								OnClick(func() {
-									st.Open.Set(false)
-									if st.OnDescribeCommit != nil {
-										st.OnDescribeCommit(ref.CommitID)
-									}
-								})
-						})
-					case RefusalPrivate:
-						ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-							if ref.CommitID != "" && st.OnSelectCommit != nil {
-								ui.Button("Inspect Commit").Style(s.Padding(3, 10), s.FontSize(11)).OnClick(func() {
-									st.Open.Set(false)
-									st.OnSelectCommit(ref.CommitID)
-								})
-							}
-							ui.Button("Push with --allow-private").
-								Style(s.Padding(3, 10), s.FontSize(11)).
-								Disabled(func() bool { return st.Running.Get() }).
-								OnClick(st.ApplyAllowPrivateAndPush)
-						})
-					case RefusalConflicts:
-						ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-							if ref.CommitID != "" && st.OnSelectCommit != nil {
-								ui.Button("Inspect Commit").Style(s.Padding(3, 10), s.FontSize(11)).OnClick(func() {
-									st.Open.Set(false)
-									st.OnSelectCommit(ref.CommitID)
-								})
-							}
-							ui.Button("Push with --allow-conflicts").
-								Style(s.Padding(3, 10), s.FontSize(11)).
-								Disabled(func() bool { return st.Running.Get() }).
-								OnClick(st.ApplyAllowConflictsAndPush)
-						})
-					case RefusalBehindOrRejected:
-						ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-							ui.Button("Fetch first").
-								Style(s.Padding(3, 10), s.FontSize(11), s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText)).
-								Disabled(func() bool { return st.Running.Get() }).
-								OnClick(st.FetchFirst)
-						})
-					}
-				})
-			})
-		})
 
-		// Footer actions.
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
-			ui.Show(func() bool { return st.Running.Get() || st.PreviewLoading.Get() }, func() {
-				ui.Button("Cancel").Style(s.Padding(4, 12)).OnClick(func() {
-					st.CancelActive()
-				})
-			})
-			ui.Show(func() bool { return !st.Running.Get() && !st.PreviewLoading.Get() }, func() {
-				ui.Button("Done").Style(s.Padding(4, 12)).OnClick(func() {
-					st.Open.Set(false)
-				})
-			})
-
-			ui.Show(func() bool { return st.Mode.Get() == ModeFetch }, func() {
-				ui.Button("Start Fetch").Style(
-					s.Padding(4, 14),
-					s.Background(s.Palette.Accent),
-					s.TextColor(s.Palette.AccentText),
-					s.Radius(5),
-				).Disabled(func() bool { return st.Running.Get() }).OnClick(st.TriggerFetch)
-			})
-
-			ui.Show(func() bool { return st.Mode.Get() == ModePush }, func() {
-				ui.Row().Style(s.Gap(8)).Children(func() {
-					ui.Button("Preview Push (--dry-run)").Style(s.Padding(4, 12)).
-						Disabled(func() bool { return st.Running.Get() || st.PreviewLoading.Get() }).
-						OnClick(st.TriggerPreviewPush)
-					ui.Button("Confirm Push").Style(
+				ui.Show(func() bool { return st.Mode.Get() == ModeFetch }, func() {
+					ui.Button(i18n.TPeek("remotes_startFetch")).Style(
 						s.Padding(4, 14),
 						s.Background(s.Palette.Accent),
 						s.TextColor(s.Palette.AccentText),
 						s.Radius(5),
-					).Disabled(func() bool { return st.Running.Get() || st.PreviewLoading.Get() }).
-						OnClick(st.TriggerConfirmPush)
+					).Disabled(func() bool { return st.Running.Get() }).OnClick(st.TriggerFetch)
+				})
+
+				ui.Show(func() bool { return st.Mode.Get() == ModePush }, func() {
+					ui.Row().Style(s.Gap(8)).Children(func() {
+						ui.Button(i18n.TPeek("remotes_previewPush")).Style(s.Padding(4, 12)).
+							Disabled(func() bool { return st.Running.Get() || st.PreviewLoading.Get() }).
+							OnClick(st.TriggerPreviewPush)
+						ui.Button(i18n.TPeek("remotes_confirmPush")).Style(
+							s.Padding(4, 14),
+							s.Background(s.Palette.Accent),
+							s.TextColor(s.Palette.AccentText),
+							s.Radius(5),
+						).Disabled(func() bool { return st.Running.Get() || st.PreviewLoading.Get() }).
+							OnClick(st.TriggerConfirmPush)
+					})
 				})
 			})
 		})

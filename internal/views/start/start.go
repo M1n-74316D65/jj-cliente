@@ -22,6 +22,7 @@ import (
 
 	"github.com/M1n-74316D65/jj-cliente/internal/app"
 	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
@@ -515,127 +516,129 @@ func View(m *Model) {
 		}()
 	}
 
-	ui.Column().Role(ui.RoleMain).Label("Start screen").Style(
-		s.Width(s.Fill),
-		s.Height(s.Fill),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Padding(24),
-	).Children(func() {
-		ui.Column().Style(
-			s.Width(640),
-			s.MaxWidth(s.Percent(96)),
-			s.Gap(16),
+	ui.DynamicOn(i18n.Locale.Get, func(string) {
+		ui.Column().Role(ui.RoleMain).Label("Start screen").Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Align(s.Center),
+			s.Justify(s.Center),
 			s.Padding(24),
-			s.Background(s.Palette.Surface),
-			s.BorderWidth(1),
-			s.BorderColor(s.Palette.Border),
-			s.Radius(10),
 		).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Gap(2)).Children(func() {
-					ui.Text("jj-cliente").Style(s.FontSize(24), s.FontWeight(s.Bold))
-					ui.Text("Native Jujutsu GUI").Style(theme.MutedSmall)
+			ui.Column().Style(
+				s.Width(640),
+				s.MaxWidth(s.Percent(96)),
+				s.Gap(16),
+				s.Padding(24),
+				s.Background(s.Palette.Surface),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+				s.Radius(10),
+			).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
+					ui.Column().Style(s.Gap(2)).Children(func() {
+						ui.Text("jj-cliente").Style(s.FontSize(24), s.FontWeight(s.Bold))
+						ui.Text(i18n.TPeek("start_subtitle")).Style(theme.MutedSmall)
+					})
+					statusBG := theme.BadgeLocalBMBG
+					statusFG := theme.BadgeLocalBMText
+					if !m.JJOK {
+						statusBG = theme.BadgeConflictBG
+						statusFG = theme.BadgeConflictText
+					}
+					ui.Text(m.JJStatus).Style(theme.Pill(statusBG, statusFG), theme.MonoSmall)
 				})
-				statusBG := theme.BadgeLocalBMBG
-				statusFG := theme.BadgeLocalBMText
+
 				if !m.JJOK {
-					statusBG = theme.BadgeConflictBG
-					statusFG = theme.BadgeConflictText
+					ui.Column().Role(ui.RoleAlert).Style(
+						s.Padding(10),
+						s.Background(theme.DangerBannerBG),
+						s.BorderWidth(1),
+						s.BorderColor(theme.DangerBannerBorder),
+						s.Radius(6),
+					).Children(func() {
+						ui.Text(i18n.TPeek("start_jjMissingBanner")).
+							Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
+					})
 				}
-				ui.Text(m.JJStatus).Style(theme.Pill(statusBG, statusFG), theme.MonoSmall)
-			})
 
-			if !m.JJOK {
-				ui.Column().Role(ui.RoleAlert).Style(
-					s.Padding(10),
-					s.Background(theme.DangerBannerBG),
-					s.BorderWidth(1),
-					s.BorderColor(theme.DangerBannerBorder),
-					s.Radius(6),
-				).Children(func() {
-					ui.Text("jj >= 0.48.0 is required on your PATH to browse repositories.").
-						Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
+				ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+					ui.Button(i18n.TPeek("start_openRepoBtn")).Style(
+						s.Background(s.Palette.Accent),
+						s.TextColor(s.Palette.AccentText),
+					).OnClick(func() {
+						pickDirectory(i18n.TPeek("start_openPickerTitle"), openSubmitted)
+					})
+					ui.Button(i18n.TPeek("start_cloneRepoBtn")).OnClick(func() {
+						m.CloneErr.Set("")
+						m.CloneOpen.Set(true)
+					})
+					ui.Button(i18n.TPeek("start_initRepoBtn")).OnClick(func() {
+						m.InitErr.Set("")
+						m.InspectInitDir(m.InitDest.Peek())
+						m.InitOpen.Set(true)
+					})
 				})
-			}
 
-			ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
-				ui.Button("Open Repository…").Style(
-					s.Background(s.Palette.Accent),
-					s.TextColor(s.Palette.AccentText),
-				).OnClick(func() {
-					pickDirectory("Open Jujutsu Repository", openSubmitted)
-				})
-				ui.Button("Clone Repository…").OnClick(func() {
-					m.CloneErr.Set("")
-					m.CloneOpen.Set(true)
-				})
-				ui.Button("Initialize Repository…").OnClick(func() {
-					m.InitErr.Set("")
-					m.InspectInitDir(m.InitDest.Peek())
-					m.InitOpen.Set(true)
-				})
-			})
-
-			ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-				ui.TextInput(m.PathInput).
-					Placeholder("Path to local Jujutsu workspace...").
-					OnSubmit(func() {
+				ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+					ui.TextInput(m.PathInput).
+						Placeholder(i18n.TPeek("start_pathPlaceholder")).
+						OnSubmit(func() {
+							openSubmitted(m.PathInput.Peek())
+						}).
+						Style(s.Grow(1), s.Width(s.Fill))
+					ui.Button(i18n.TPeek("common_open")).OnClick(func() {
 						openSubmitted(m.PathInput.Peek())
-					}).
-					Style(s.Grow(1), s.Width(s.Fill))
-				ui.Button("Open").OnClick(func() {
-					openSubmitted(m.PathInput.Peek())
+					})
 				})
-			})
 
-			ui.Show(func() bool { return m.ErrMsg.Get() != "" }, func() {
-				ui.Column().Role(ui.RoleAlert).Style(
-					s.Width(s.Fill),
-					s.Padding(8, 10),
-					s.Background(theme.DangerBannerBG),
-					s.BorderWidth(1),
-					s.BorderColor(theme.DangerBannerBorder),
-					s.Radius(6),
-				).Children(func() {
-					ui.Text(m.ErrMsg).Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
+				ui.Show(func() bool { return m.ErrMsg.Get() != "" }, func() {
+					ui.Column().Role(ui.RoleAlert).Style(
+						s.Width(s.Fill),
+						s.Padding(8, 10),
+						s.Background(theme.DangerBannerBG),
+						s.BorderWidth(1),
+						s.BorderColor(theme.DangerBannerBorder),
+						s.Radius(6),
+					).Children(func() {
+						ui.Text(m.ErrMsg).Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
+					})
 				})
-			})
 
-			ui.Divider()
+				ui.Divider()
 
-			ui.Text("RECENT REPOSITORIES").Style(theme.SectionHdr)
-			ui.Column().Style(s.Width(s.Fill), s.MaxHeight(220), s.Overflow(s.Scroll), s.Gap(4)).Children(func() {
-				ui.Dynamic(func() {
-					recents := m.Recents.Get()
-					if len(recents) == 0 {
-						ui.Text("No recent repositories yet.").Style(theme.MutedSmall)
-						return
-					}
-					for _, repoPath := range recents {
-						p := repoPath
-						ui.Row().Style(
-							s.Width(s.Fill),
-							s.NoShrink(true),
-							s.Align(s.Center),
-							s.Gap(8),
-							s.Padding(6, 8),
-							s.Background(s.Palette.Background),
-							s.BorderWidth(1),
-							s.BorderColor(s.Palette.Border),
-							s.Radius(6),
-						).Children(func() {
-							ui.Button(filepath.Base(p)).OnClick(func() {
-								openSubmitted(p)
-							})
-							ui.Text(p).Style(theme.MutedSmall, s.Grow(1), s.Width(s.Fill), s.MinWidth(0)).TruncateMiddle()
-							if m.OnRemoveRecent != nil {
-								ui.Button("Remove").OnClick(func() {
-									m.OnRemoveRecent(p)
+				ui.Text(i18n.TPeek("start_recentHeader")).Style(theme.SectionHdr)
+				ui.Column().Style(s.Width(s.Fill), s.MaxHeight(220), s.Overflow(s.Scroll), s.Gap(4)).Children(func() {
+					ui.Dynamic(func() {
+						recents := m.Recents.Get()
+						if len(recents) == 0 {
+							ui.Text(i18n.TPeek("start_noRecents")).Style(theme.MutedSmall)
+							return
+						}
+						for _, repoPath := range recents {
+							p := repoPath
+							ui.Row().Style(
+								s.Width(s.Fill),
+								s.NoShrink(true),
+								s.Align(s.Center),
+								s.Gap(8),
+								s.Padding(6, 8),
+								s.Background(s.Palette.Background),
+								s.BorderWidth(1),
+								s.BorderColor(s.Palette.Border),
+								s.Radius(6),
+							).Children(func() {
+								ui.Button(filepath.Base(p)).OnClick(func() {
+									openSubmitted(p)
 								})
-							}
-						})
-					}
+								ui.Text(p).Style(theme.MutedSmall, s.Grow(1), s.Width(s.Fill), s.MinWidth(0)).TruncateMiddle()
+								if m.OnRemoveRecent != nil {
+									ui.Button(i18n.TPeek("common_remove")).OnClick(func() {
+										m.OnRemoveRecent(p)
+									})
+								}
+							})
+						}
+					})
 				})
 			})
 		})
@@ -653,86 +656,88 @@ func View(m *Model) {
 			s.BorderColor(s.Palette.BorderStrong),
 			s.Radius(10),
 		)
-		ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
-			ui.Text("Clone Repository").Style(s.FontSize(16), s.FontWeight(s.Bold))
-			ui.Text("Clone a Git or remote repository into a new Jujutsu workspace via `jj git clone`.").Style(theme.MutedSmall)
+		ui.DynamicOn(i18n.Locale.Get, func(string) {
+			ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
+				ui.Text(i18n.TPeek("start_cloneTitle")).Style(s.FontSize(16), s.FontWeight(s.Bold))
+				ui.Text(i18n.TPeek("start_cloneDesc")).Style(theme.MutedSmall)
 
-			ui.Text("Repository URL or Path").Style(s.FontSize(12), s.FontWeight(s.Semibold))
-			ui.TextInput(m.CloneURL).
-				Placeholder("https://, ssh://, or local path").
-				Label("Clone URL").
-				Style(s.Width(s.Fill))
+				ui.Text(i18n.TPeek("start_cloneURLLabel")).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+				ui.TextInput(m.CloneURL).
+					Placeholder(i18n.TPeek("start_cloneURLPlaceholder")).
+					Label("Clone URL").
+					Style(s.Width(s.Fill))
 
-			ui.Text("Destination Folder").Style(s.FontSize(12), s.FontWeight(s.Semibold))
-			ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-				ui.TextInput(m.CloneDest).
-					Placeholder("Destination folder...").
-					Label("Clone Destination").
-					Style(s.Grow(1), s.Width(s.Fill))
-				ui.Button("Browse…").
-					Label("Browse clone destination").
-					Disabled(m.CloneRunning.Get).
-					OnClick(func() {
-						pickDirectory("Choose Clone Destination", func(dir string) {
-							m.CloneDest.Set(dir)
+				ui.Text(i18n.TPeek("start_cloneDestLabel")).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+				ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+					ui.TextInput(m.CloneDest).
+						Placeholder(i18n.TPeek("start_cloneDestPlaceholder")).
+						Label("Clone Destination").
+						Style(s.Grow(1), s.Width(s.Fill))
+					ui.Button(i18n.TPeek("common_browse")).
+						Label("Browse clone destination").
+						Disabled(m.CloneRunning.Get).
+						OnClick(func() {
+							pickDirectory(i18n.TPeek("start_clonePickTitle"), func(dir string) {
+								m.CloneDest.Set(dir)
+							})
 						})
-					})
-			})
-
-			ui.Checkbox(m.CloneColocate, "Colocate with Git (--colocate)")
-
-			ui.Show(func() bool { return m.CloneErr.Get() != "" }, func() {
-				ui.Column().Style(
-					s.Width(s.Fill),
-					s.Padding(8, 10),
-					s.Background(theme.DangerBannerBG),
-					s.BorderWidth(1),
-					s.BorderColor(theme.DangerBannerBorder),
-					s.Radius(6),
-				).Children(func() {
-					ui.Text(m.CloneErr.Get).Style(s.TextColor(s.Palette.Danger), s.FontSize(12))
 				})
-			})
 
-			ui.Show(func() bool { return len(m.CloneLines.Get()) > 0 }, func() {
-				ui.Column().Style(
-					s.Width(s.Fill),
-					s.MaxHeight(140),
-					s.Overflow(s.Scroll),
-					s.Padding(8),
-					s.Gap(2),
-					s.Background(s.Palette.Background),
-					s.BorderWidth(1),
-					s.BorderColor(s.Palette.Border),
-					s.Radius(6),
-				).Children(func() {
-					ui.Dynamic(func() {
-						for _, line := range m.CloneLines.Get() {
-							ui.Text(line).Style(theme.MonoSmall, s.NoShrink(true))
-						}
+				ui.Checkbox(m.CloneColocate, i18n.TPeek("start_colocateGit"))
+
+				ui.Show(func() bool { return m.CloneErr.Get() != "" }, func() {
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.Padding(8, 10),
+						s.Background(theme.DangerBannerBG),
+						s.BorderWidth(1),
+						s.BorderColor(theme.DangerBannerBorder),
+						s.Radius(6),
+					).Children(func() {
+						ui.Text(m.CloneErr.Get).Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
 					})
 				})
-			})
 
-			ui.Row().Style(s.Justify(s.End), s.Gap(8), s.Width(s.Fill), s.PaddingTop(4)).Children(func() {
-				ui.Show(func() bool { return !m.CloneRunning.Get() }, func() {
-					ui.Row().Style(s.Gap(8)).Children(func() {
-						ui.Button("Close").OnClick(func() { m.CloneOpen.Set(false) })
-						ui.Button("Clone").Style(
-							s.Background(s.Palette.Accent),
-							s.TextColor(s.Palette.AccentText),
-						).Disabled(func() bool {
-							return !m.JJOK || m.CloneRunning.Get()
-						}).OnClick(func() {
-							m.StartClone()
+				ui.Show(func() bool { return len(m.CloneLines.Get()) > 0 }, func() {
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.MaxHeight(140),
+						s.Overflow(s.Scroll),
+						s.Padding(8),
+						s.Gap(2),
+						s.Background(s.Palette.Background),
+						s.BorderWidth(1),
+						s.BorderColor(s.Palette.Border),
+						s.Radius(6),
+					).Children(func() {
+						ui.Dynamic(func() {
+							for _, line := range m.CloneLines.Get() {
+								ui.Text(line).Style(theme.MonoSmall, s.NoShrink(true))
+							}
 						})
 					})
 				})
-				ui.Show(m.CloneRunning.Get, func() {
-					ui.Button("Cancel Clone").Style(
-						s.TextColor(s.Palette.Danger),
-					).OnClick(func() {
-						m.CancelClone()
+
+				ui.Row().Style(s.Justify(s.End), s.Gap(8), s.Width(s.Fill), s.PaddingTop(4)).Children(func() {
+					ui.Show(func() bool { return !m.CloneRunning.Get() }, func() {
+						ui.Row().Style(s.Gap(8)).Children(func() {
+							ui.Button(i18n.TPeek("common_close")).OnClick(func() { m.CloneOpen.Set(false) })
+							ui.Button(i18n.TPeek("start_cloneBtn")).Style(
+								s.Background(s.Palette.Accent),
+								s.TextColor(s.Palette.AccentText),
+							).Disabled(func() bool {
+								return !m.JJOK || m.CloneRunning.Get()
+							}).OnClick(func() {
+								m.StartClone()
+							})
+						})
+					})
+					ui.Show(m.CloneRunning.Get, func() {
+						ui.Button(i18n.TPeek("start_cancelClone")).Style(
+							s.TextColor(s.Palette.Danger),
+						).OnClick(func() {
+							m.CancelClone()
+						})
 					})
 				})
 			})
@@ -751,68 +756,70 @@ func View(m *Model) {
 			s.BorderColor(s.Palette.BorderStrong),
 			s.Radius(10),
 		)
-		ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
-			ui.Text("Initialize Repository").Style(s.FontSize(16), s.FontWeight(s.Bold))
-			ui.Text("Create a Jujutsu repository in an existing or new folder via `jj git init`.").Style(theme.MutedSmall)
+		ui.DynamicOn(i18n.Locale.Get, func(string) {
+			ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
+				ui.Text(i18n.TPeek("start_initTitle")).Style(s.FontSize(16), s.FontWeight(s.Bold))
+				ui.Text(i18n.TPeek("start_initDesc")).Style(theme.MutedSmall)
 
-			ui.Text("Repository Folder").Style(s.FontSize(12), s.FontWeight(s.Semibold))
-			ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-				ui.TextInput(m.InitDest).
-					Placeholder("Folder to initialize...").
-					Label("Init Folder").
-					Style(s.Grow(1), s.Width(s.Fill))
-				ui.Button("Browse…").
-					Label("Browse init folder").
-					Disabled(m.InitRunning.Get).
-					OnClick(func() {
-						pickDirectory("Choose Folder to Initialize", func(dir string) {
-							m.InitDest.Set(dir)
-							m.InspectInitDir(dir)
+				ui.Text(i18n.TPeek("start_initFolderLabel")).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+				ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+					ui.TextInput(m.InitDest).
+						Placeholder(i18n.TPeek("start_initFolderPlaceholder")).
+						Label("Init Folder").
+						Style(s.Grow(1), s.Width(s.Fill))
+					ui.Button(i18n.TPeek("common_browse")).
+						Label("Browse init folder").
+						Disabled(m.InitRunning.Get).
+						OnClick(func() {
+							pickDirectory(i18n.TPeek("start_initPickTitle"), func(dir string) {
+								m.InitDest.Set(dir)
+								m.InspectInitDir(dir)
+							})
 						})
+				})
+
+				ui.Show(m.InitHasGit.Get, func() {
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(8, 10),
+						s.Background(theme.WarnBannerBG),
+						s.BorderWidth(1),
+						s.BorderColor(theme.WarnBannerBorder),
+						s.Radius(6),
+					).Children(func() {
+						ui.Text(i18n.TPeek("start_initGitDetected")).
+							Style(s.FontSize(12), s.TextColor(theme.WarnBannerText))
 					})
-			})
-
-			ui.Show(m.InitHasGit.Get, func() {
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Padding(8, 10),
-					s.Background(theme.WarnBannerBG),
-					s.BorderWidth(1),
-					s.BorderColor(theme.WarnBannerBorder),
-					s.Radius(6),
-				).Children(func() {
-					ui.Text("Existing .git directory detected — colocation (--colocate) enabled by default.").
-						Style(s.FontSize(12), s.TextColor(s.Palette.Warning))
 				})
-			})
 
-			ui.Checkbox(m.InitColocate, "Colocate with Git (--colocate)")
+				ui.Checkbox(m.InitColocate, i18n.TPeek("start_colocateGit"))
 
-			ui.Show(func() bool { return m.InitErr.Get() != "" }, func() {
-				ui.Column().Style(
-					s.Width(s.Fill),
-					s.Padding(8, 10),
-					s.Background(theme.DangerBannerBG),
-					s.BorderWidth(1),
-					s.BorderColor(theme.DangerBannerBorder),
-					s.Radius(6),
-				).Children(func() {
-					ui.Text(m.InitErr.Get).Style(s.TextColor(s.Palette.Danger), s.FontSize(12))
+				ui.Show(func() bool { return m.InitErr.Get() != "" }, func() {
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.Padding(8, 10),
+						s.Background(theme.DangerBannerBG),
+						s.BorderWidth(1),
+						s.BorderColor(theme.DangerBannerBorder),
+						s.Radius(6),
+					).Children(func() {
+						ui.Text(m.InitErr.Get).Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
+					})
 				})
-			})
 
-			ui.Row().Style(s.Justify(s.End), s.Gap(8), s.Width(s.Fill), s.PaddingTop(4)).Children(func() {
-				ui.Button("Close").
-					Label("Close Init").
-					Disabled(m.InitRunning.Get).
-					OnClick(func() { m.InitOpen.Set(false) })
-				ui.Button("Initialize").Style(
-					s.Background(s.Palette.Accent),
-					s.TextColor(s.Palette.AccentText),
-				).Disabled(func() bool {
-					return !m.JJOK || m.InitRunning.Get()
-				}).OnClick(func() {
-					m.StartInit()
+				ui.Row().Style(s.Justify(s.End), s.Gap(8), s.Width(s.Fill), s.PaddingTop(4)).Children(func() {
+					ui.Button(i18n.TPeek("common_close")).
+						Label("Close Init").
+						Disabled(m.InitRunning.Get).
+						OnClick(func() { m.InitOpen.Set(false) })
+					ui.Button(i18n.TPeek("start_initBtn")).Style(
+						s.Background(s.Palette.Accent),
+						s.TextColor(s.Palette.AccentText),
+					).Disabled(func() bool {
+						return !m.JJOK || m.InitRunning.Get()
+					}).OnClick(func() {
+						m.StartInit()
+					})
 				})
 			})
 		})

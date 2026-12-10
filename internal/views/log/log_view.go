@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/M1n-74316D65/jj-cliente/internal/graph"
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/bookmarks"
@@ -124,7 +125,7 @@ func AccessibleRowLabel(it LogItem) string {
 		cs = fmt.Sprintf("%s/%d", cs, *r.ChangeOffset)
 	}
 	if cs != "" {
-		parts = append(parts, "Change "+cs)
+		parts = append(parts, i18n.TPeek("log_rowChange")+" "+cs)
 	}
 	if r.Author.Name != "" {
 		parts = append(parts, r.Author.Name)
@@ -144,28 +145,28 @@ func AccessibleRowLabel(it LogItem) string {
 			}
 			bms = append(bms, name)
 		}
-		parts = append(parts, "bookmarks "+strings.Join(bms, " "))
+		parts = append(parts, i18n.TPeek("log_rowBookmarks")+" "+strings.Join(bms, " "))
 	}
 	if r.IsOriginConflict() {
-		parts = append(parts, "conflict")
+		parts = append(parts, i18n.TPeek("log_badgeConflict"))
 	} else if r.IsInheritedConflict() {
-		parts = append(parts, "inherited-conflict")
+		parts = append(parts, strings.ReplaceAll(i18n.TPeek("log_badgeInheritedConflict"), " ", "-"))
 	}
 	if r.Divergent {
-		parts = append(parts, "divergent")
+		parts = append(parts, i18n.TPeek("log_badgeDivergent"))
 	}
 	if r.Immutable {
-		parts = append(parts, "immutable")
+		parts = append(parts, i18n.TPeek("log_badgeImmutable"))
 	}
 	if r.IsRoot() {
-		parts = append(parts, "root")
+		parts = append(parts, i18n.TPeek("log_badgeRoot"))
 	}
 	if r.Empty {
-		parts = append(parts, "empty")
+		parts = append(parts, strings.Trim(i18n.TPeek("log_emptyPrefix"), "()"))
 	}
 	subj := r.Subject
 	if subj == "" {
-		subj = "(no description set)"
+		subj = i18n.TPeek("common_noDescription")
 	}
 	parts = append(parts, subj)
 	return strings.Join(parts, " ")
@@ -176,55 +177,57 @@ func AccessibleRowLabel(it LogItem) string {
 func View(st *State) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		// Revset bar.
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Padding(8),
-			s.Gap(6),
-			s.Background(s.Palette.Surface),
-			s.BorderWidth(0, 0, 1, 0),
-			s.BorderColor(s.Palette.Border),
-		).Children(func() {
-			ui.Row().Style(s.Gap(4), s.Wrap(true), s.Align(s.Center)).Children(func() {
-				for _, preset := range Presets {
-					p := preset
-					ui.Button(p).Style(
-						s.Padding(2, 8),
-						s.FontSize(11),
-						s.When(func() bool { return st.ActiveRevset.Get() == p },
-							s.Background(s.Palette.Accent),
-							s.TextColor(s.Palette.AccentText),
-						),
-					).OnClick(func() {
-						st.RevsetDraft.Set(p)
-						if st.OnApplyRevset != nil {
-							st.OnApplyRevset(p)
-						}
-					})
-				}
-			})
+		ui.DynamicOn(i18n.Locale.Get, func(string) {
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Padding(8),
+				s.Gap(6),
+				s.Background(s.Palette.Surface),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(s.Palette.Border),
+			).Children(func() {
+				ui.Row().Style(s.Gap(4), s.Wrap(true), s.Align(s.Center)).Children(func() {
+					for _, preset := range Presets {
+						p := preset
+						ui.Button(p).Style(
+							s.Padding(2, 8),
+							s.FontSize(11),
+							s.When(func() bool { return st.ActiveRevset.Get() == p },
+								s.Background(s.Palette.Accent),
+								s.TextColor(s.Palette.AccentText),
+							),
+						).OnClick(func() {
+							st.RevsetDraft.Set(p)
+							if st.OnApplyRevset != nil {
+								st.OnApplyRevset(p)
+							}
+						})
+					}
+				})
 
-			ui.Row().Style(s.Gap(6), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-				ui.TextInput(st.RevsetDraft).
-					Placeholder(`Revset (default, ::@, mine(), description(substring:"..."))`).
-					OnSubmit(func() {
+				ui.Row().Style(s.Gap(6), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+					ui.TextInput(st.RevsetDraft).
+						Placeholder(i18n.TPeek("log_revsetPlaceholder")).
+						OnSubmit(func() {
+							if st.OnApplyRevset != nil {
+								st.OnApplyRevset(st.RevsetDraft.Peek())
+							}
+						}).
+						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEscape && k.Mods == 0 && st.ListEl.Valid() {
+								st.ListEl.Focus()
+								return true
+							}
+							return false
+						}).
+						Style(s.Grow(1), s.Width(s.Fill)).
+						Ref(&st.RevsetInputEl)
+
+					ui.Button(i18n.TPeek("log_filter")).OnClick(func() {
 						if st.OnApplyRevset != nil {
 							st.OnApplyRevset(st.RevsetDraft.Peek())
 						}
-					}).
-					OnTextKey(func(k ui.TextKey) bool {
-						if k.Key == ui.KeyEscape && k.Mods == 0 && st.ListEl.Valid() {
-							st.ListEl.Focus()
-							return true
-						}
-						return false
-					}).
-					Style(s.Grow(1), s.Width(s.Fill)).
-					Ref(&st.RevsetInputEl)
-
-				ui.Button("Filter").OnClick(func() {
-					if st.OnApplyRevset != nil {
-						st.OnApplyRevset(st.RevsetDraft.Peek())
-					}
+					})
 				})
 			})
 		})
@@ -240,7 +243,7 @@ func View(st *State) {
 				s.BorderColor(theme.DangerBannerBorder),
 			).Children(func() {
 				ui.Text(st.RevsetError).Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
-				ui.Text(`Tip: description() uses glob matching; use description(substring:"text") for substrings.`).
+				ui.Text(func() string { return i18n.T("log_revsetTip") }).
 					Style(theme.MutedSmall)
 			})
 		})
@@ -250,7 +253,7 @@ func View(st *State) {
 			return len(st.Items.Get()) == 0 && !st.Loading.Get() && st.RevsetError.Get() == ""
 		}, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(24), s.Align(s.Center), s.Gap(4)).Children(func() {
-				ui.Text("No matching revisions").Style(theme.Muted)
+				ui.Text(func() string { return i18n.T("log_noMatching") }).Style(theme.Muted)
 			})
 		})
 
@@ -415,119 +418,119 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 		hasParent := len(row.Parents) > 0
 		ro := isReadOnly(st)
 
-		m.Item("Copy Change ID").OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxCopyChangeID")).OnClick(func() {
 			if st.OnCopyText != nil {
 				st.OnCopyText(row.ChangeID)
 			}
 		})
-		m.Item("Copy Commit ID").OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxCopyCommitID")).OnClick(func() {
 			if st.OnCopyText != nil {
 				st.OnCopyText(row.CommitID)
 			}
 		})
-		m.Item("Compare with @").Disabled(row.WC).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxCompareWC")).Disabled(row.WC).OnClick(func() {
 			if st.OnCompareWithWC != nil {
 				st.OnCompareWithWC(row.CommitID)
 			}
 		})
-		m.Item("Show Ancestors").OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxShowAncestors")).OnClick(func() {
 			if st.OnShowAncestors != nil {
 				st.OnShowAncestors(row.CommitID)
 			}
 		})
 		m.Separator()
-		m.Item("New child").Disabled(ro || st.OnNewChild == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxNewChild")).Disabled(ro || st.OnNewChild == nil).OnClick(func() {
 			if st.OnNewChild != nil {
 				st.OnNewChild(row.CommitID)
 			}
 		})
-		m.Item("New merge").Disabled(ro || !multi || st.OnNewMerge == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxNewMerge")).Disabled(ro || !multi || st.OnNewMerge == nil).OnClick(func() {
 			if st.OnNewMerge != nil {
 				st.OnNewMerge(ids)
 			}
 		})
-		m.Item("New after").Disabled(ro || isRoot || st.OnNewAfter == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxNewAfter")).Disabled(ro || isRoot || st.OnNewAfter == nil).OnClick(func() {
 			if st.OnNewAfter != nil {
 				st.OnNewAfter(row.CommitID)
 			}
 		})
-		m.Item("New before").Disabled(ro || isRoot || st.OnNewBefore == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxNewBefore")).Disabled(ro || isRoot || st.OnNewBefore == nil).OnClick(func() {
 			if st.OnNewBefore != nil {
 				st.OnNewBefore(row.CommitID)
 			}
 		})
 		m.Separator()
-		m.Item("Edit").Disabled(ro || isRoot || st.OnEdit == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxEdit")).Disabled(ro || isRoot || st.OnEdit == nil).OnClick(func() {
 			if st.OnEdit != nil {
 				st.OnEdit(row)
 			}
 		})
-		m.Item("Abandon").Danger().Disabled(ro || hasRoot || hasImm || st.OnAbandon == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxAbandon")).Danger().Disabled(ro || hasRoot || hasImm || st.OnAbandon == nil).OnClick(func() {
 			if st.OnAbandon != nil {
 				st.OnAbandon(sel, len(sel) > 1)
 			}
 		})
-		m.Item("Duplicate").Disabled(ro || hasRoot || st.OnDuplicate == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxDuplicate")).Disabled(ro || hasRoot || st.OnDuplicate == nil).OnClick(func() {
 			if st.OnDuplicate != nil {
 				st.OnDuplicate(ids)
 			}
 		})
-		m.Item("Revert").Disabled(ro || hasRoot || st.OnRevert == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxRevert")).Disabled(ro || hasRoot || st.OnRevert == nil).OnClick(func() {
 			if st.OnRevert != nil {
 				st.OnRevert(ids)
 			}
 		})
-		m.Item("Restore from parent…").Disabled(ro || isRoot || row.Immutable || !hasParent || st.OnRestoreFromParent == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxRestoreParent")).Disabled(ro || isRoot || row.Immutable || !hasParent || st.OnRestoreFromParent == nil).OnClick(func() {
 			if st.OnRestoreFromParent != nil {
 				st.OnRestoreFromParent(row)
 			}
 		})
-		m.Item("Parallelize").Disabled(ro || !multi || hasRoot || hasImm || st.OnParallelize == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxParallelize")).Disabled(ro || !multi || hasRoot || hasImm || st.OnParallelize == nil).OnClick(func() {
 			if st.OnParallelize != nil {
 				st.OnParallelize(ids)
 			}
 		})
-		m.Item("Simplify parents").Disabled(ro || hasRoot || hasImm || st.OnSimplifyParents == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxSimplifyParents")).Disabled(ro || hasRoot || hasImm || st.OnSimplifyParents == nil).OnClick(func() {
 			if st.OnSimplifyParents != nil {
 				st.OnSimplifyParents(ids)
 			}
 		})
-		m.Item("Squash into parent").Disabled(ro || isRoot || row.Immutable || !hasParent || st.OnSquashIntoParent == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxSquashParent")).Disabled(ro || isRoot || row.Immutable || !hasParent || st.OnSquashIntoParent == nil).OnClick(func() {
 			if st.OnSquashIntoParent != nil {
 				st.OnSquashIntoParent(row)
 			}
 		})
-		m.Item("Split…").Disabled(ro || isRoot || row.Immutable || st.OnSplit == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxSplit")).Disabled(ro || isRoot || row.Immutable || st.OnSplit == nil).OnClick(func() {
 			if st.OnSplit != nil {
 				st.OnSplit(row)
 			}
 		})
-		m.Item("Squash interactively…").Disabled(ro || isRoot || row.Immutable || !hasParent || st.OnSquashInteractive == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxSquashInteractive")).Disabled(ro || isRoot || row.Immutable || !hasParent || st.OnSquashInteractive == nil).OnClick(func() {
 			if st.OnSquashInteractive != nil {
 				st.OnSquashInteractive(row)
 			}
 		})
-		m.Item("Restore interactively…").Disabled(ro || isRoot || row.Immutable || !hasParent || st.OnRestoreInteractive == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxRestoreInteractive")).Disabled(ro || isRoot || row.Immutable || !hasParent || st.OnRestoreInteractive == nil).OnClick(func() {
 			if st.OnRestoreInteractive != nil {
 				st.OnRestoreInteractive(row)
 			}
 		})
-		m.Item("Diff edit…").Disabled(ro || isRoot || row.Immutable || st.OnDiffEdit == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxDiffEdit")).Disabled(ro || isRoot || row.Immutable || st.OnDiffEdit == nil).OnClick(func() {
 			if st.OnDiffEdit != nil {
 				st.OnDiffEdit(row)
 			}
 		})
-		m.Item("Rebase…").Disabled(ro || hasRoot || hasImm || st.OnOpenRebase == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxRebase")).Disabled(ro || hasRoot || hasImm || st.OnOpenRebase == nil).OnClick(func() {
 			if st.OnOpenRebase != nil {
 				st.OnOpenRebase(ids)
 			}
 		})
-		m.Item("Resolve divergence…").Disabled(ro || !row.Divergent || st.OnResolveDivergence == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxResolveDivergence")).Disabled(ro || !row.Divergent || st.OnResolveDivergence == nil).OnClick(func() {
 			if st.OnResolveDivergence != nil {
 				st.OnResolveDivergence(row.ChangeID, row.CommitID)
 			}
 		})
-		m.Item("Resolve conflicts…").Disabled(ro || !row.Conflict || isRoot || row.Immutable || st.OnResolveConflicts == nil).OnClick(func() {
+		m.Item(i18n.TPeek("log_ctxResolveConflicts")).Disabled(ro || !row.Conflict || isRoot || row.Immutable || st.OnResolveConflicts == nil).OnClick(func() {
 			if st.OnResolveConflicts != nil {
 				st.OnResolveConflicts(row)
 			}
@@ -576,7 +579,7 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 	rowEl.Children(func() {
 		if !isRoot && !isImmutable {
 			ui.Text("⋮⋮").
-				Label("Drag "+dragID).
+				Label(i18n.TfPeek("log_dragPrefix", map[string]any{"id": dragID})).
 				Style(
 					s.Padding(2, 4),
 					s.FontSize(11),
@@ -641,13 +644,13 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 				}
 
 				if row.IsOriginConflict() {
-					ui.Text("conflict").Style(theme.Pill(theme.BadgeConflictBG, theme.BadgeConflictText), s.NoShrink(true))
+					ui.Text(func() string { return i18n.T("log_badgeConflict") }).Style(theme.Pill(theme.BadgeConflictBG, theme.BadgeConflictText), s.NoShrink(true))
 				} else if row.IsInheritedConflict() {
-					ui.Text("inherited conflict").Style(theme.Pill(theme.BadgeInheritedBG, theme.BadgeInheritedText), s.NoShrink(true))
+					ui.Text(func() string { return i18n.T("log_badgeInheritedConflict") }).Style(theme.Pill(theme.BadgeInheritedBG, theme.BadgeInheritedText), s.NoShrink(true))
 				}
 
 				if row.Divergent {
-					divEl := ui.Text("divergent").Style(theme.Pill(theme.BadgeDivergentBG, theme.BadgeDivergentText), s.NoShrink(true))
+					divEl := ui.Text(func() string { return i18n.T("log_badgeDivergent") }).Style(theme.Pill(theme.BadgeDivergentBG, theme.BadgeDivergentText), s.NoShrink(true))
 					if st.OnResolveDivergence != nil {
 						divEl.OnClick(func() {
 							st.OnResolveDivergence(row.ChangeID, row.CommitID)
@@ -655,29 +658,33 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 					}
 				}
 				if isRoot {
-					ui.Text("root").Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText), s.NoShrink(true))
+					ui.Text(func() string { return i18n.T("log_badgeRoot") }).Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText), s.NoShrink(true))
 				} else if isImmutable {
-					ui.Text("immutable").Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText), s.NoShrink(true))
+					ui.Text(func() string { return i18n.T("log_badgeImmutable") }).Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText), s.NoShrink(true))
 				}
 				if row.Hidden {
-					ui.Text("hidden").Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText), s.NoShrink(true))
+					ui.Text(func() string { return i18n.T("log_badgeHidden") }).Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText), s.NoShrink(true))
 				}
 			})
 
 			// Line 2: subject + empty marker + author.
 			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-				subj := row.Subject
-				if subj == "" {
-					subj = "(no description set)"
-				}
-				if row.Empty {
-					subj = "(empty) " + subj
-				}
+				rawSubj := row.Subject
+				isEmpty := row.Empty
 				subjStyle := s.Of(s.FontSize(13), s.Grow(1), s.Width(s.Fill), s.Ellipsis("…"))
-				if row.Subject == "" || row.Empty {
+				if rawSubj == "" || isEmpty {
 					subjStyle = s.Of(subjStyle, theme.Muted)
 				}
-				ui.Text(subj).Style(subjStyle)
+				ui.Text(func() string {
+					subj := rawSubj
+					if subj == "" {
+						subj = i18n.T("common_noDescription")
+					}
+					if isEmpty {
+						return i18n.T("log_emptyPrefix") + " " + subj
+					}
+					return subj
+				}).Style(subjStyle)
 
 				if row.Author.Name != "" {
 					ui.Text(row.Author.Name).Style(theme.MutedSmall, s.NoShrink(true))
@@ -700,7 +707,7 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 		b := rowEl.Bounds()
 		zone := ComputeDropZone(at.Y-b.Y, b.H)
 		if action == DropSquash && (isRoot || isImmutable) {
-			setHover(st, targetCommitID, zone, "Cannot squash into immutable/root revision")
+			setHover(st, targetCommitID, zone, i18n.TPeek("log_cannotSquashImmutable"))
 			return
 		}
 		setHover(st, targetCommitID, zone, FormatDropCommand(v, targetCommitID, dragID, zone, action))

@@ -4,13 +4,13 @@
 package oplog
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 )
@@ -122,13 +122,13 @@ func FormatRelativeTime(endTS, startTS string, ref time.Time) string {
 	}
 	switch {
 	case d < time.Minute:
-		return "just now"
+		return i18n.TPeek("oplog_justNow")
 	case d < time.Hour:
-		return fmt.Sprintf("%dm ago", int(d/time.Minute))
+		return i18n.TfPeek("oplog_minutesAgo", map[string]any{"count": int(d / time.Minute)})
 	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh ago", int(d/time.Hour))
+		return i18n.TfPeek("oplog_hoursAgo", map[string]any{"count": int(d / time.Hour)})
 	default:
-		return fmt.Sprintf("%dd ago", int(d/(24*time.Hour)))
+		return i18n.TfPeek("oplog_daysAgo", map[string]any{"count": int(d / (24 * time.Hour))})
 	}
 }
 
@@ -149,10 +149,10 @@ func Drawer(st *State) {
 		ui.Row().Style(theme.ToolbarStyle, s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Text(func() string {
-					return fmt.Sprintf("Operation Log (%d)", len(st.Ops.Get()))
+					return i18n.Tf("oplog_titleCount", map[string]any{"count": len(st.Ops.Get())})
 				}).Style(theme.SectionHdr)
 				ui.Show(st.Loading.Get, func() {
-					ui.Text("Loading…").Style(theme.MutedSmall)
+					ui.Text(func() string { return i18n.T("oplog_loading") }).Style(theme.MutedSmall)
 				})
 				ui.Show(func() bool { return st.ActiveAtOpID.Get() != "" }, func() {
 					ui.Text(func() string {
@@ -163,18 +163,18 @@ func Drawer(st *State) {
 
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 				ui.Show(func() bool { return st.ActiveAtOpID.Get() != "" }, func() {
-					ui.Button("Exit Preview").Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
+					ui.Button(func() string { return i18n.T("oplog_exitPreview") }).Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
 						if st.OnExitAtOp != nil {
 							st.OnExitAtOp()
 						}
 					})
 				})
-				ui.Button("Refresh Ops").Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
+				ui.Button(func() string { return i18n.T("oplog_refresh") }).Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
 					if st.OnRefresh != nil {
 						st.OnRefresh()
 					}
 				})
-				ui.Button("Close Op Log").Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
+				ui.Button(func() string { return i18n.T("oplog_close") }).Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
 					if st.OnClose != nil {
 						st.OnClose()
 					}
@@ -199,12 +199,13 @@ func Drawer(st *State) {
 				s.Gap(4),
 			).Children(func() {
 				ui.Dynamic(func() {
+					_ = i18n.Current()
 					ops := st.Ops.Get()
 					selID := st.SelectedOpID.Get()
 					atOpID := st.ActiveAtOpID.Get()
 					if len(ops) == 0 {
 						if !st.Loading.Get() {
-							ui.Text("No operations recorded.").Style(theme.MutedSmall)
+							ui.Text(i18n.TPeek("oplog_empty")).Style(theme.MutedSmall)
 						}
 						return
 					}
@@ -229,7 +230,7 @@ func Drawer(st *State) {
 
 						desc := strings.TrimSpace(op.Description)
 						if desc == "" {
-							desc = "(operation)"
+							desc = i18n.TPeek("oplog_opPlaceholder")
 						}
 						rel := FormatRelativeTime(op.Time.End, op.Time.Start, now)
 						actor := strings.TrimSpace(op.Username)
@@ -269,7 +270,7 @@ func Drawer(st *State) {
 											ui.Text(shortID).Style(idStyle, s.FontWeight(s.Semibold))
 										}
 										if op.IsSnapshot {
-											ui.Text("snapshot").Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText))
+											ui.Text(i18n.TPeek("oplog_snapshotBadge")).Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText))
 										}
 										if op.WorkspaceName != "" {
 											ui.Text(op.WorkspaceName).Style(theme.Pill(theme.BadgeWorkspaceBG, theme.BadgeWorkspaceText))
@@ -287,7 +288,7 @@ func Drawer(st *State) {
 									}
 								})
 
-							ui.Button("Compare").
+							ui.Button(i18n.TPeek("oplog_compare")).
 								Label("Compare op "+shortID).
 								Style(s.Padding(2, 6), s.FontSize(11), s.NoShrink(true)).
 								Disabled(selID == "" || selID == op.ID).
@@ -307,24 +308,24 @@ func Drawer(st *State) {
 					ui.Text(func() string {
 						selID := st.SelectedOpID.Get()
 						if selID == "" {
-							return "Select an operation to inspect at that point in history"
+							return i18n.T("oplog_selectHint")
 						}
 						if st.DetailMode.Get() == DetailModeDiff {
-							return fmt.Sprintf("Op Diff: %s → %s", ShortOpID(st.CompareFromOpID.Get()), ShortOpID(selID))
+							return i18n.Tf("oplog_diffHdr", map[string]any{"from": ShortOpID(st.CompareFromOpID.Get()), "to": ShortOpID(selID)})
 						}
-						return fmt.Sprintf("Op Show: %s", ShortOpID(selID))
+						return i18n.Tf("oplog_showHdr", map[string]any{"id": ShortOpID(selID)})
 					}).Style(theme.SectionHdr)
 
 					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 						ui.Show(func() bool { return st.DetailMode.Get() == DetailModeDiff }, func() {
-							ui.Button("Clear Op Diff").Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
+							ui.Button(func() string { return i18n.T("oplog_clearDiff") }).Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
 								if st.OnClearCompare != nil {
 									st.OnClearCompare()
 								}
 							})
 						})
 						ui.Show(func() bool { return !st.ShowPatch.Get() }, func() {
-							ui.Button("Show Patch (-p)").Style(s.Padding(2, 8), s.FontSize(11)).
+							ui.Button(func() string { return i18n.T("oplog_showPatch") }).Style(s.Padding(2, 8), s.FontSize(11)).
 								Disabled(func() bool { return st.SelectedOpID.Get() == "" }).
 								OnClick(func() {
 									if st.OnTogglePatch != nil {
@@ -333,7 +334,7 @@ func Drawer(st *State) {
 								})
 						})
 						ui.Show(st.ShowPatch.Get, func() {
-							ui.Button("Hide Patch (-p)").Style(s.Padding(2, 8), s.FontSize(11)).
+							ui.Button(func() string { return i18n.T("oplog_hidePatch") }).Style(s.Padding(2, 8), s.FontSize(11)).
 								Disabled(func() bool { return st.SelectedOpID.Get() == "" }).
 								OnClick(func() {
 									if st.OnTogglePatch != nil {
@@ -341,7 +342,7 @@ func Drawer(st *State) {
 									}
 								})
 						})
-						ui.Button("Restore to this op…").
+						ui.Button(func() string { return i18n.T("oplog_restoreBtn") }).
 							Style(s.Padding(2, 8), s.FontSize(11)).
 							Disabled(func() bool { return st.SelectedOpID.Get() == "" }).
 							OnClick(func() {
@@ -349,7 +350,7 @@ func Drawer(st *State) {
 									st.OnRequestRestore(op)
 								}
 							})
-						ui.Button("Revert this op…").
+						ui.Button(func() string { return i18n.T("oplog_revertBtn") }).
 							Style(s.Padding(2, 8), s.FontSize(11), s.TextColor(s.Palette.Danger)).
 							Disabled(func() bool { return st.SelectedOpID.Get() == "" }).
 							OnClick(func() {
@@ -375,13 +376,14 @@ func Drawer(st *State) {
 					s.Radius(5),
 				).Children(func() {
 					ui.Dynamic(func() {
+						_ = i18n.Current()
 						if st.DetailLoading.Get() {
-							ui.Text("Loading operation details…").Style(theme.MutedSmall)
+							ui.Text(i18n.TPeek("oplog_loadingDetails")).Style(theme.MutedSmall)
 							return
 						}
 						txt := strings.TrimSpace(st.DetailText.Get())
 						if txt == "" {
-							ui.Text("Select an operation from the list to view changes and preview --at-op.").Style(theme.MutedSmall)
+							ui.Text(i18n.TPeek("oplog_emptyDetails")).Style(theme.MutedSmall)
 							return
 						}
 						ui.Text(txt).Style(theme.MonoSmall).Selectable()

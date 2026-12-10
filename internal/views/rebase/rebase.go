@@ -4,12 +4,12 @@
 package rebase
 
 import (
-	"fmt"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 )
@@ -138,101 +138,103 @@ func View(st *State) {
 			s.Radius(10),
 		)
 
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-			ui.Column().Style(s.Gap(2)).Children(func() {
-				ui.Text("Rebase Revisions").Style(s.FontSize(16), s.FontWeight(s.Bold))
-				ui.Text(func() string {
-					return fmt.Sprintf("Selected source revisions: %d", len(st.Sources.Get()))
-				}).Style(theme.MutedSmall)
-			})
-			ui.Button("Close").Style(s.Padding(4, 10)).OnClick(func() {
-				st.Open.Set(false)
-			})
-		})
-
-		ui.Text("History is shown newest-first: rows above are descendants of rows below them.").
-			Style(theme.MutedSmall)
-
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text("Source scope").Style(s.FontSize(12), s.FontWeight(s.Semibold))
-			ui.Segmented(st.ModeIdx, "Revision (-r)", "With Descendants (-s)", "Branch (-b)").
-				FillEqually().
-				Label("Rebase mode")
-		})
-
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text("Placement").Style(s.FontSize(12), s.FontWeight(s.Semibold))
-			ui.Segmented(st.DestKindIdx, "Onto (-o)", "After (-A)", "Before (-B)").
-				FillEqually().
-				Label("Destination placement")
-		})
-
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text("Destination revision / revset").Style(s.FontSize(12), s.FontWeight(s.Semibold))
-			ui.TextInput(st.DestRev).
-				Placeholder("Destination revset or commit ID…").
-				OnSubmit(st.confirm).
-				Label("Rebase destination").
-				Style(s.Width(s.Fill))
-
-			ui.Dynamic(func() {
-				cands := st.Candidates.Get()
-				ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Wrap(true)).Children(func() {
-					for _, cand := range cands {
-						c := cand
-						btnLabel := c.ShortID
-						if c.Subject != "" {
-							subj := c.Subject
-							if len(subj) > 22 {
-								subj = subj[:22] + "…"
-							}
-							btnLabel += " · " + subj
-						}
-						ui.Button(btnLabel).
-							Label("Pick destination "+c.ShortID).
-							Style(s.Padding(2, 6), s.FontSize(11), s.Background(s.Palette.Background)).
-							OnClick(func() {
-								st.DestRev.Set(c.CommitID)
-							})
-					}
+		ui.DynamicOn(i18n.Locale.Get, func(string) {
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+				ui.Column().Style(s.Gap(2)).Children(func() {
+					ui.Text(i18n.TPeek("rebase_title")).Style(s.FontSize(16), s.FontWeight(s.Bold))
+					ui.Text(func() string {
+						return i18n.Tf("rebase_selectedCount", map[string]any{"count": len(st.Sources.Get())})
+					}).Style(theme.MutedSmall)
+				})
+				ui.Button(i18n.TPeek("common_close")).Style(s.Padding(4, 10)).OnClick(func() {
+					st.Open.Set(false)
 				})
 			})
-		})
 
-		ui.Checkbox(st.SkipEmptied, "Skip emptied revisions (--skip-emptied)")
+			ui.Text(i18n.TPeek("rebase_orderHint")).
+				Style(theme.MutedSmall)
 
-		ui.Row().Style(
-			s.Width(s.Fill),
-			s.Padding(8, 10),
-			s.Background(s.Palette.Background),
-			s.BorderWidth(1),
-			s.BorderColor(s.Palette.Border),
-			s.Radius(6),
-			s.Align(s.Center),
-		).Children(func() {
-			ui.Text(func() string {
-				if errMsg := st.PreviewErr.Get(); errMsg != "" {
-					return "Preview error: " + errMsg
-				}
-				if st.PreviewLoading.Get() {
-					return "Calculating affected revisions…"
-				}
-				return fmt.Sprintf("Will move %d revision(s)", st.PreviewCount.Get())
-			}).Style(s.FontSize(12), s.When(func() bool { return st.PreviewErr.Get() != "" }, s.TextColor(s.Palette.Danger)))
-		})
-
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
-			ui.Button("Cancel").Style(s.Padding(4, 12)).OnClick(func() {
-				st.Open.Set(false)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Text(i18n.TPeek("rebase_sourceScope")).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+				ui.Segmented(st.ModeIdx, i18n.TPeek("rebase_modeRevision"), i18n.TPeek("rebase_modeSource"), i18n.TPeek("rebase_modeBranch")).
+					FillEqually().
+					Label("Rebase mode")
 			})
-			ui.Button("Confirm Rebase").Style(
-				s.Padding(4, 14),
-				s.Background(s.Palette.Accent),
-				s.TextColor(s.Palette.AccentText),
-				s.Radius(5),
-			).Disabled(func() bool {
-				return strings.TrimSpace(st.DestRev.Get()) == "" || len(st.Sources.Get()) == 0
-			}).OnClick(st.confirm)
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Text(i18n.TPeek("rebase_placement")).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+				ui.Segmented(st.DestKindIdx, i18n.TPeek("rebase_destOnto"), i18n.TPeek("rebase_destAfter"), i18n.TPeek("rebase_destBefore")).
+					FillEqually().
+					Label("Destination placement")
+			})
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Text(i18n.TPeek("rebase_destLabel")).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+				ui.TextInput(st.DestRev).
+					Placeholder(i18n.TPeek("rebase_destPlaceholder")).
+					OnSubmit(st.confirm).
+					Label("Rebase destination").
+					Style(s.Width(s.Fill))
+
+				ui.Dynamic(func() {
+					cands := st.Candidates.Get()
+					ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Wrap(true)).Children(func() {
+						for _, cand := range cands {
+							c := cand
+							btnLabel := c.ShortID
+							if c.Subject != "" {
+								subj := c.Subject
+								if len(subj) > 22 {
+									subj = subj[:22] + "…"
+								}
+								btnLabel += " · " + subj
+							}
+							ui.Button(btnLabel).
+								Label("Pick destination "+c.ShortID).
+								Style(s.Padding(2, 6), s.FontSize(11), s.Background(s.Palette.Background)).
+								OnClick(func() {
+									st.DestRev.Set(c.CommitID)
+								})
+						}
+					})
+				})
+			})
+
+			ui.Checkbox(st.SkipEmptied, i18n.TPeek("rebase_skipEmptied"))
+
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(8, 10),
+				s.Background(s.Palette.Background),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+				s.Radius(6),
+				s.Align(s.Center),
+			).Children(func() {
+				ui.Text(func() string {
+					if errMsg := st.PreviewErr.Get(); errMsg != "" {
+						return i18n.Tf("rebase_previewErr", map[string]any{"err": errMsg})
+					}
+					if st.PreviewLoading.Get() {
+						return i18n.T("rebase_calculating")
+					}
+					return i18n.Tf("rebase_willMove", map[string]any{"count": st.PreviewCount.Get()})
+				}).Style(s.FontSize(12), s.When(func() bool { return st.PreviewErr.Get() != "" }, s.TextColor(s.Palette.Danger)))
+			})
+
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+				ui.Button(i18n.TPeek("common_cancel")).Style(s.Padding(4, 12)).OnClick(func() {
+					st.Open.Set(false)
+				})
+				ui.Button(i18n.TPeek("rebase_confirm")).Style(
+					s.Padding(4, 14),
+					s.Background(s.Palette.Accent),
+					s.TextColor(s.Palette.AccentText),
+					s.Radius(5),
+				).Disabled(func() bool {
+					return strings.TrimSpace(st.DestRev.Get()) == "" || len(st.Sources.Get()) == 0
+				}).OnClick(st.confirm)
+			})
 		})
 	})
 }

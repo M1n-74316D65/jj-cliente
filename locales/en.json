@@ -1,0 +1,712 @@
+{
+  "@@locale": "en",
+
+  "common_cancel": "Cancel",
+  "common_close": "Close",
+  "common_apply": "Apply",
+  "common_save": "Save",
+  "common_done": "Done",
+  "common_open": "Open",
+  "common_remove": "Remove",
+  "common_copy": "Copy",
+  "common_dismiss": "Dismiss",
+  "common_browse": "Browse…",
+  "common_refresh": "Refresh",
+  "common_viewSplit": "View: Split",
+  "common_viewUnified": "View: Unified",
+  "common_noDescription": "(no description set)",
+
+  "start_subtitle": "Native Jujutsu GUI",
+  "start_jjMissingBanner": "jj >= 0.48.0 is required on your PATH to browse repositories.",
+  "start_openRepoBtn": "Open Repository…",
+  "start_cloneRepoBtn": "Clone Repository…",
+  "start_initRepoBtn": "Initialize Repository…",
+  "start_openPickerTitle": "Open Jujutsu Repository",
+  "start_pathPlaceholder": "Path to local Jujutsu workspace...",
+  "start_recentHeader": "RECENT REPOSITORIES",
+  "start_noRecents": "No recent repositories yet.",
+  "start_cloneTitle": "Clone Repository",
+  "start_cloneDesc": "Clone a Git or remote repository into a new Jujutsu workspace via `jj git clone`.",
+  "start_cloneURLLabel": "Repository URL or Path",
+  "start_cloneURLPlaceholder": "https://, ssh://, or local path",
+  "start_cloneDestLabel": "Destination Folder",
+  "start_cloneDestPlaceholder": "Destination folder...",
+  "start_clonePickTitle": "Choose Clone Destination",
+  "start_colocateGit": "Colocate with Git (--colocate)",
+  "start_cloneBtn": "Clone",
+  "start_cancelClone": "Cancel Clone",
+  "start_initTitle": "Initialize Repository",
+  "start_initDesc": "Create a Jujutsu repository in an existing or new folder via `jj git init`.",
+  "start_initFolderLabel": "Repository Folder",
+  "start_initFolderPlaceholder": "Folder to initialize...",
+  "start_initPickTitle": "Choose Folder to Initialize",
+  "start_initGitDetected": "Existing .git directory detected — colocation (--colocate) enabled by default.",
+  "start_initBtn": "Initialize",
+
+  "trust_title": "Trust repository?",
+  "trust_desc": "This workspace contains local configuration overrides that can execute commands or override tools when running jj.",
+  "trust_workspaceLabel": "Workspace:",
+  "trust_noOverrides": "No overrides detected.",
+  "trust_accept": "Trust & Open",
+
+  "workspace_secondaryBadge": "secondary workspace",
+  "workspace_colocatedBadge": "colocated git",
+  "workspace_refreshing": "Refreshing…",
+  "workspace_fetch": "Fetch",
+  "workspace_push": "Push",
+  "workspace_undo": "Undo",
+  "workspace_redo": "Redo",
+  "workspace_opLog": "Op Log",
+  "workspace_hideOpLog": "Hide Op Log",
+  "workspace_hideCmdLog": "Hide Command Log",
+  "workspace_commandLogCount": "Command Log ({count})",
+  "@workspace_commandLogCount": {
+    "description": "Toolbar and drawer header showing command log count.",
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "workspace_palette": "Palette",
+  "workspace_openEllipsis": "Open…",
+  "workspace_settings": "Settings",
+  "workspace_atOpBanner": "Viewing repo at operation {opId} — read-only",
+  "@workspace_atOpBanner": {
+    "placeholders": {
+      "opId": {"type": "String"}
+    }
+  },
+  "workspace_returnPresent": "Return to present",
+  "workspace_staleBanner": "Working copy is stale — automatic snapshots paused.",
+  "workspace_updateStale": "Update stale",
+  "workspace_tabLog": "Log",
+  "workspace_tabBookmarks": "Bookmarks",
+  "workspace_tabChanges": "Changes",
+  "workspace_tabEvolog": "Evolog",
+  "workspace_tabAnnotate": "Annotate",
+  "workspace_paletteLabel": "Command Palette",
+  "workspace_palettePlaceholder": "Type a command or revset preset…",
+  "workspace_paletteEmpty": "No matching commands",
+  "workspace_dialogImmutableTitle": "Revision is immutable",
+  "workspace_dialogCreateChild": "Create Child (jj new)",
+  "workspace_dialogAbandonTitle": "Abandon Revision?",
+  "workspace_dialogAbandonAction": "Abandon",
+  "workspace_dialogRestoreTitle": "Restore from Parent?",
+  "workspace_dialogRestoreAction": "Restore",
+  "workspace_dialogMoveBookmarkTitle": "Move Bookmark?",
+  "workspace_dialogConfirmMove": "Confirm Move",
+  "workspace_dialogConfirmDropTitle": "Confirm Drop?",
+  "workspace_dialogConfirmDropAction": "Confirm Drop",
+  "workspace_dialogOpRestoreTitle": "Restore Repository Operation?",
+  "workspace_dialogConfirmRestore": "Confirm Restore",
+  "workspace_dialogOpRevertTitle": "Revert Repository Operation?",
+  "workspace_dialogConfirmRevert": "Confirm Revert",
+  "workspace_toastReadOnlyAtOp": "Write operations disabled in read-only --at-op mode",
+  "workspace_toastCopied": "Copied to clipboard",
+  "workspace_toastWarnBookmarkBackwards": "Bookmark moved backwards or sideways",
+  "workspace_toastWarnBookmarkConflict": "Some bookmarks have conflicts",
+  "workspace_toastWarnNothingToDescribe": "Nothing to describe",
+  "workspace_toastWarnConcurrentOp": "Concurrent repository modification resolved",
+  "workspace_toastCompleted": "{label} completed",
+  "@workspace_toastCompleted": {
+    "placeholders": {
+      "label": {"type": "String"}
+    }
+  },
+  "workspace_toastCancelled": "{label} cancelled",
+  "@workspace_toastCancelled": {
+    "placeholders": {
+      "label": {"type": "String"}
+    }
+  },
+
+  "cmdlog_clear": "Clear Log",
+  "cmdlog_close": "Close Log",
+  "cmdlog_empty": "No jj invocations recorded yet.",
+
+  "log_revsetPlaceholder": "Revset (default, ::@, mine(), description(substring:\"...\"))",
+  "log_filter": "Filter",
+  "log_revsetTip": "Tip: description() uses glob matching; use description(substring:\"text\") for substrings.",
+  "log_noMatching": "No matching revisions",
+  "log_badgeConflict": "conflict",
+  "log_badgeInheritedConflict": "inherited conflict",
+  "log_badgeDivergent": "divergent",
+  "log_badgeRoot": "root",
+  "log_badgeImmutable": "immutable",
+  "log_badgeHidden": "hidden",
+  "log_emptyPrefix": "(empty)",
+  "log_ctxCopyChangeID": "Copy Change ID",
+  "log_ctxCopyCommitID": "Copy Commit ID",
+  "log_ctxCompareWC": "Compare with @",
+  "log_ctxShowAncestors": "Show Ancestors",
+  "log_ctxNewChild": "New child",
+  "log_ctxNewMerge": "New merge",
+  "log_ctxNewAfter": "New after",
+  "log_ctxNewBefore": "New before",
+  "log_ctxEdit": "Edit",
+  "log_ctxAbandon": "Abandon",
+  "log_ctxDuplicate": "Duplicate",
+  "log_ctxRevert": "Revert",
+  "log_ctxRestoreParent": "Restore from parent…",
+  "log_ctxParallelize": "Parallelize",
+  "log_ctxSimplifyParents": "Simplify parents",
+  "log_ctxSquashParent": "Squash into parent",
+  "log_ctxSplit": "Split…",
+  "log_ctxSquashInteractive": "Squash interactively…",
+  "log_ctxRestoreInteractive": "Restore interactively…",
+  "log_ctxDiffEdit": "Diff edit…",
+  "log_ctxRebase": "Rebase…",
+  "log_ctxResolveDivergence": "Resolve divergence…",
+  "log_ctxResolveConflicts": "Resolve conflicts…",
+
+  "details_loading": "Loading revision details…",
+  "details_selectHint": "Select a revision to inspect its details and diff.",
+  "details_loadFailed": "Failed to load revision details: {err}",
+  "@details_loadFailed": {
+    "placeholders": {
+      "err": {"type": "String"}
+    }
+  },
+  "details_copyChangeID": "Copy Change ID",
+  "details_copyCommitID": "Copy Commit ID",
+  "details_originConflict": "Origin conflict: conflict introduced in this revision.",
+  "details_inheritedConflict": "Inherited conflict: conflict propagated from a parent revision.",
+  "details_parents": "Parents:",
+
+  "describe_placeholder": "Describe this revision…",
+  "describe_externalConflict": "Description changed externally while editing",
+  "describe_useTheirs": "Use Theirs",
+  "describe_keepMine": "Keep Mine",
+  "describe_unsavedDraft": "Unsaved draft",
+  "describe_saveBtn": "Describe (⌘S)",
+  "describe_commitBtn": "Commit @ (⌘↵)",
+  "describe_roAtOp": "Read-only historical operation view",
+  "describe_roRoot": "Root commit description cannot be edited",
+  "describe_roImmutable": "Immutable commit description cannot be edited",
+
+  "diff_filesCount": "Files ({count})",
+  "@diff_filesCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "diff_clearCompare": "Clear Compare",
+  "diff_noChangedFiles": "No changed files in this view.",
+  "diff_noChanges": "No changes",
+  "diff_largeTitle": "Large File (> 1 MiB)",
+  "diff_loadAnyway": "Load patch anyway",
+  "diff_binaryTitle": "Binary / Non-UTF-8 File",
+  "diff_symlinkTitle": "Symbolic Link (120000)",
+  "diff_modeOnlyTitle": "File Mode Change",
+  "diff_emptyTitle": "Empty Change",
+  "diff_emptyPatchTitle": "Empty Patch",
+  "diff_noHunks": "No hunks available",
+  "diff_conflictSides": "{count, plural, one {# side} other {# sides}}",
+  "@diff_conflictSides": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "diff_resolveFile": "Resolve file",
+  "diff_resolveAll": "Resolve all",
+  "diff_conflictBanner": "Conflict ({sides})",
+  "@diff_conflictBanner": {
+    "placeholders": {
+      "sides": {"type": "String"}
+    }
+  },
+  "diff_compareHeader": "Compare {from} → {to} ({count} files)",
+  "@diff_compareHeader": {
+    "placeholders": {
+      "from": {"type": "String"},
+      "to": {"type": "String"},
+      "count": {"type": "int"}
+    }
+  },
+  "log_rowChange": "Change",
+  "log_rowBookmarks": "bookmarks",
+  "log_dragPrefix": "Drag {id}",
+  "@log_dragPrefix": {
+    "placeholders": {
+      "id": {"type": "String"}
+    }
+  },
+
+  "bookmarks_placeholder": "New bookmark name…",
+  "bookmarks_create": "Create Bookmark",
+  "bookmarks_empty": "No bookmarks in repository.",
+  "bookmarks_loading": "Loading bookmarks…",
+  "bookmarks_localCount": "Local ({count})",
+  "@bookmarks_localCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "bookmarks_remoteCount": "Remote ({count})",
+  "@bookmarks_remoteCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "bookmarks_renamePlaceholder": "New bookmark name…",
+  "bookmarks_saveRename": "Save Rename",
+  "bookmarks_set": "Set",
+  "bookmarks_move": "Move",
+  "bookmarks_rename": "Rename",
+  "bookmarks_delete": "Delete",
+  "bookmarks_forget": "Forget",
+  "bookmarks_track": "Track",
+  "bookmarks_untrack": "Untrack",
+  "bookmarks_tracked": "tracked",
+  "bookmarks_untracked": "untracked",
+  "bookmarks_synced": "synced",
+  "bookmarks_deletedSide": "(deleted side)",
+  "bookmarks_deleteBookmark": "Delete bookmark",
+
+  "oplog_titleCount": "Operation Log ({count})",
+  "@oplog_titleCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "oplog_loading": "Loading…",
+  "oplog_exitPreview": "Exit Preview",
+  "oplog_refresh": "Refresh Ops",
+  "oplog_close": "Close Op Log",
+  "oplog_empty": "No operations recorded.",
+  "oplog_compare": "Compare",
+  "oplog_selectHint": "Select an operation to inspect at that point in history",
+  "oplog_clearDiff": "Clear Op Diff",
+  "oplog_showPatch": "Show Patch (-p)",
+  "oplog_hidePatch": "Hide Patch (-p)",
+  "oplog_restoreBtn": "Restore to this op…",
+  "oplog_revertBtn": "Revert this op…",
+  "oplog_loadingDetails": "Loading operation details…",
+  "oplog_emptyDetails": "Select an operation from the list to view changes and preview --at-op.",
+
+  "evolog_loading": "Loading evolution log…",
+  "evolog_empty": "Select a revision to inspect its evolution history.",
+  "evolog_noSelection": "No evolution entry selected.",
+  "evolog_copyCommitID": "Copy Version Commit ID",
+  "evolog_noInterDiff": "No content inter-diff in this evolution step (metadata / description change only, or initial version).",
+  "evolog_predecessors": "{count, plural, one {# predecessor} other {# predecessors}}",
+  "@evolog_predecessors": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+
+  "annotate_noFile": "Annotate (no file selected)",
+  "annotate_header": "Annotate: {path} ({count, plural, one {# line} other {# lines}})",
+  "@annotate_header": {
+    "placeholders": {
+      "path": {"type": "String"},
+      "count": {"type": "int"}
+    }
+  },
+  "annotate_loading": "Loading annotations…",
+  "annotate_unavailable": "Annotate Unavailable",
+  "annotate_empty": "Select a file with content in this revision to view annotations.",
+
+  "remotes_fetchTitle": "Git Fetch",
+  "remotes_pushTitle": "Git Push",
+  "remotes_reload": "Reload Remotes",
+  "remotes_modeFetch": "Fetch",
+  "remotes_modePush": "Push",
+  "remotes_remote": "Remote",
+  "remotes_allRemotes": "All remotes (--all-remotes)",
+  "remotes_fetchTracked": "Only tracked bookmarks & tags (--tracked)",
+  "remotes_branchFilterLabel": "Branches filter (optional, space-separated -b patterns)",
+  "remotes_branchFilterPlaceholder": "e.g. main release/* (empty = default refspecs)",
+  "remotes_pushScope": "Push scope",
+  "remotes_scopeDefault": "Default",
+  "remotes_scopeBookmark": "Bookmark",
+  "remotes_scopeTracked": "Tracked (--tracked)",
+  "remotes_scopeAll": "All (--all)",
+  "remotes_localBookmark": "Local bookmark",
+  "remotes_pushDeleted": "Deleted (--deleted)",
+  "remotes_allowEmptyDesc": "Allow empty description",
+  "remotes_allowPrivate": "Allow private commits",
+  "remotes_allowConflicts": "Allow conflicted commits",
+  "remotes_fetchFirst": "Fetch first",
+  "remotes_moveBookmarkWC": "Move bookmark to @",
+  "remotes_dryRunPreview": "Dry-Run Preview (--dry-run)",
+  "remotes_waitingOutput": "Waiting for remote output…",
+  "remotes_pushEmptyDescBtn": "Push with --allow-empty-description",
+  "remotes_describeFirst": "Describe first",
+  "remotes_inspectCommit": "Inspect Commit",
+  "remotes_pushPrivateBtn": "Push with --allow-private",
+  "remotes_pushConflictsBtn": "Push with --allow-conflicts",
+  "remotes_startFetch": "Start Fetch",
+  "remotes_previewPush": "Preview Push (--dry-run)",
+  "remotes_confirmPush": "Confirm Push",
+
+  "askpass_hostKeyTitle": "SSH Host Key Verification",
+  "askpass_usernameTitle": "Authentication Required — Username",
+  "askpass_passwordTitle": "Authentication Required — Credential",
+  "askpass_genericTitle": "Authentication Prompt",
+  "askpass_cancel": "Cancel Auth",
+  "askpass_passwordLabel": "Password / Passphrase / Token",
+  "askpass_passwordPlaceholder": "Enter password, token, or passphrase…",
+  "askpass_username": "Username",
+  "askpass_response": "Response",
+  "askpass_valuePlaceholder": "Enter value…",
+  "askpass_remember": "Remember in system keychain",
+  "askpass_rejectNo": "Reject (no)",
+  "askpass_trustYes": "Trust & Continue (yes)",
+  "askpass_submit": "Submit",
+
+  "rebase_title": "Rebase Revisions",
+  "rebase_selectedCount": "Selected source revisions: {count}",
+  "@rebase_selectedCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "rebase_orderHint": "History is shown newest-first: rows above are descendants of rows below them.",
+  "rebase_sourceScope": "Source scope",
+  "rebase_modeRevision": "Revision (-r)",
+  "rebase_modeSource": "With Descendants (-s)",
+  "rebase_modeBranch": "Branch (-b)",
+  "rebase_placement": "Placement",
+  "rebase_destOnto": "Onto (-o)",
+  "rebase_destAfter": "After (-A)",
+  "rebase_destBefore": "Before (-B)",
+  "rebase_destLabel": "Destination revision / revset",
+  "rebase_destPlaceholder": "Destination revset or commit ID…",
+  "rebase_skipEmptied": "Skip emptied revisions (--skip-emptied)",
+  "rebase_calculating": "Calculating affected revisions…",
+  "rebase_willMove": "Will move {count} revision(s)",
+  "@rebase_willMove": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "rebase_confirm": "Confirm Rebase",
+
+  "divergence_title": "Resolve Divergent Change",
+  "divergence_loading": "Loading divergent copies…",
+  "divergence_select": "Select",
+  "divergence_compare": "Compare",
+  "divergence_loadingDiff": "Loading interdiff…",
+  "divergence_noDiff": "No interdiff content between these copies.",
+  "divergence_abandonCopy": "Abandon Copy",
+  "divergence_keepBoth": "Keep Both",
+  "divergence_converge": "Converge",
+
+  "hunkpicker_noFiles": "No changed files",
+  "hunkpicker_noDiff": "No differences between left and right snapshots.",
+  "hunkpicker_revertLines": "Revert selected lines",
+  "hunkpicker_revertFile": "Revert file",
+  "hunkpicker_restoreFile": "Restore file",
+  "hunkpicker_revertHunk": "Revert",
+
+  "mergeeditor_allResolved": "All conflicts resolved",
+  "mergeeditor_unresolvedCount": "{index} of {count} unresolved",
+  "@mergeeditor_unresolvedCount": {
+    "placeholders": {
+      "index": {"type": "int"},
+      "count": {"type": "int"}
+    }
+  },
+  "mergeeditor_prevConflict": "Prev conflict",
+  "mergeeditor_nextConflict": "Next conflict",
+  "mergeeditor_noFile": "No conflict file loaded.",
+  "mergeeditor_allowUnresolved": "Allow saving unresolved markers",
+  "mergeeditor_takeBoth": "Take both",
+  "mergeeditor_takeAll": "Take all",
+  "mergeeditor_base": "Base",
+  "mergeeditor_edit": "Edit",
+
+  "msgeditor_noSections": "No description sections loaded.",
+
+  "palette_refresh": "Refresh Repository Log",
+  "palette_describeSave": "Save Revision Description",
+  "palette_commitWC": "Commit Working Copy (@)",
+  "palette_undo": "Undo Last Operation",
+  "palette_redo": "Redo Undone Operation",
+  "palette_focusRevset": "Focus Revset Filter Bar",
+  "palette_jumpWC": "Jump to Working Copy (@)",
+  "palette_switchDiffSplit": "Switch Diff to Split View",
+  "palette_switchDiffUnified": "Switch Diff to Unified View",
+  "palette_showCmdLog": "Show Command Log Drawer",
+  "palette_hideCmdLog": "Hide Command Log Drawer",
+  "palette_showOpLog": "Show Operation Log Drawer",
+  "palette_hideOpLog": "Hide Operation Log Drawer",
+  "palette_exitAtOp": "Return to Present (Exit --at-op Preview)",
+  "palette_showRawGraph": "Show Raw Graph Gutter",
+  "palette_hideRawGraph": "Hide Raw Graph Gutter",
+  "palette_showGitRemote": "Show Colocated @git Bookmarks",
+  "palette_hideGitRemote": "Hide Colocated @git Bookmarks",
+  "palette_copyChange": "Copy Selected Change ID",
+  "palette_copyCommit": "Copy Selected Commit ID",
+  "palette_compareWC": "Compare Selected Revision with @",
+  "palette_rebase": "Rebase Selected Revision(s)…",
+  "palette_split": "Divide / Partition Commit…",
+  "palette_squashInteractive": "Squash Revision Interactively…",
+  "palette_restoreInteractive": "Restore Revision Interactively…",
+  "palette_diffedit": "Diff Edit Revision…",
+  "palette_resolve": "Resolve Conflicts…",
+  "palette_resolveDivergence": "Resolve Divergence…",
+  "palette_gitFetch": "Git Fetch from Remote…",
+  "palette_gitPush": "Git Push to Remote…",
+  "palette_updateStale": "Update Stale Working Copy",
+  "palette_openRepo": "Open Repository…",
+  "palette_settings": "Open Settings…",
+
+  "log_cannotSquashImmutable": "Cannot squash into immutable/root revision",
+
+  "workspace_staleDefault": "Run `jj workspace update-stale` to recover the working copy.",
+  "workspace_toolbarLabel": "Repository toolbar",
+  "workspace_leftRegionLabel": "Repository log and bookmarks",
+  "workspace_rightRegionLabel": "Revision details and changes",
+  "workspace_revsetPreset": "Revset Preset: {preset}",
+  "@workspace_revsetPreset": {
+    "placeholders": {
+      "preset": {"type": "String"}
+    }
+  },
+  "workspace_immEditMsg": "Revision {rev} is immutable. Create a child revision with `jj new` instead?",
+  "@workspace_immEditMsg": {
+    "placeholders": {
+      "rev": {"type": "String"}
+    }
+  },
+  "workspace_abandonMultipleTitle": "Abandon {count} Revisions?",
+  "@workspace_abandonMultipleTitle": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "workspace_abandonSingleMsg": "Abandon revision {rev}? You can undo this afterwards with Undo.",
+  "@workspace_abandonSingleMsg": {
+    "placeholders": {
+      "rev": {"type": "String"}
+    }
+  },
+  "workspace_abandonMultipleMsg": "Abandon {count} selected revisions? You can undo this afterwards with Undo.",
+  "@workspace_abandonMultipleMsg": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "workspace_restoreMsg": "Restore all files in {rev} from its parent revision?",
+  "@workspace_restoreMsg": {
+    "placeholders": {
+      "rev": {"type": "String"}
+    }
+  },
+  "workspace_opRestoreMsg": "Restore repository to operation {id} ({desc})?\nThis creates a new operation matching that state and can be reversed with Undo.",
+  "@workspace_opRestoreMsg": {
+    "placeholders": {
+      "id": {"type": "String"},
+      "desc": {"type": "String"}
+    }
+  },
+  "workspace_opRevertMsg": "Revert operation {id} ({desc})?\nThis applies the inverse of that operation as a new operation and can be reversed with Undo.",
+  "@workspace_opRevertMsg": {
+    "placeholders": {
+      "id": {"type": "String"},
+      "desc": {"type": "String"}
+    }
+  },
+  "workspace_bmMoveMsg": "Move bookmark \"{name}\" to {rev}? (jj allows moving backwards/sideways with warning; undoable via Undo.)",
+  "@workspace_bmMoveMsg": {
+    "placeholders": {
+      "name": {"type": "String"},
+      "rev": {"type": "String"}
+    }
+  },
+  "workspace_confirmRebaseTitle": "Confirm Rebase?",
+  "workspace_confirmSquashTitle": "Confirm Squash?",
+  "workspace_confirmRunCmd": "Run `{cmd}`?",
+  "@workspace_confirmRunCmd": {
+    "placeholders": {
+      "cmd": {"type": "String"}
+    }
+  },
+
+  "oplog_justNow": "just now",
+  "oplog_minutesAgo": "{count}m ago",
+  "@oplog_minutesAgo": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "oplog_hoursAgo": "{count}h ago",
+  "@oplog_hoursAgo": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "oplog_daysAgo": "{count}d ago",
+  "@oplog_daysAgo": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "oplog_snapshotBadge": "snapshot",
+  "oplog_opPlaceholder": "(operation)",
+  "oplog_diffHdr": "Op Diff: {from} → {to}",
+  "@oplog_diffHdr": {
+    "placeholders": {
+      "from": {"type": "String"},
+      "to": {"type": "String"}
+    }
+  },
+  "oplog_showHdr": "Op Show: {id}",
+  "@oplog_showHdr": {
+    "placeholders": {
+      "id": {"type": "String"}
+    }
+  },
+
+  "evolog_header": "Evolution ({count})",
+  "@evolog_header": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "evolog_headerCid": "Evolution of {id} ({count})",
+  "@evolog_headerCid": {
+    "placeholders": {
+      "id": {"type": "String"},
+      "count": {"type": "int"}
+    }
+  },
+  "evolog_importedOp": "imported / external commit",
+  "evolog_noDescShort": "(no description)",
+  "evolog_interDiffBadge": "inter-diff",
+  "evolog_snapshotBadge": "snapshot",
+  "evolog_importedBadge": "imported",
+  "evolog_versionHdr": "Version {id}",
+  "@evolog_versionHdr": {
+    "placeholders": {
+      "id": {"type": "String"}
+    }
+  },
+
+  "divergence_subtitle": "Change {id} has multiple visible revisions",
+  "@divergence_subtitle": {
+    "placeholders": {
+      "id": {"type": "String"}
+    }
+  },
+  "divergence_selectedBadge": "selected",
+  "divergence_compareBaseBadge": "compare base",
+  "divergence_interdiff": "Interdiff",
+  "divergence_interdiffPair": "Interdiff ({from} → {to})",
+  "@divergence_interdiffPair": {
+    "placeholders": {
+      "from": {"type": "String"},
+      "to": {"type": "String"}
+    }
+  },
+  "divergence_noPatch": "No patch lines for {path}",
+  "@divergence_noPatch": {
+    "placeholders": {
+      "path": {"type": "String"}
+    }
+  },
+
+  "rebase_previewErr": "Preview error: {err}",
+  "@rebase_previewErr": {
+    "placeholders": {
+      "err": {"type": "String"}
+    }
+  },
+
+  "askpass_retryUsername": "Previous username was rejected — please enter a username.",
+  "askpass_retryCredential": "Previous credential was rejected — please enter a new credential.",
+  "askpass_hostAttempt": "Host: {host} (attempt {att} of {max})",
+  "@askpass_hostAttempt": {
+    "placeholders": {
+      "host": {"type": "String"},
+      "att": {"type": "int"},
+      "max": {"type": "int"}
+    }
+  },
+  "askpass_attempt": "Attempt {att} of {max}",
+  "@askpass_attempt": {
+    "placeholders": {
+      "att": {"type": "int"},
+      "max": {"type": "int"}
+    }
+  },
+
+  "hunkpicker_nonText": "Non-text File",
+  "hunkpicker_symLink": "Symbolic Link (Lstat)",
+  "hunkpicker_modePerm": "File Permission Change",
+  "hunkpicker_symlinkTarget": "Left link: \"{left}\" → Right link: \"{right}\"",
+  "@hunkpicker_symlinkTarget": {
+    "placeholders": {
+      "left": {"type": "String"},
+      "right": {"type": "String"}
+    }
+  },
+
+  "mergeeditor_title": "Resolve Conflicts",
+  "mergeeditor_conflictOf": "Conflict {index} of {count}",
+  "@mergeeditor_conflictOf": {
+    "placeholders": {
+      "index": {"type": "int"},
+      "count": {"type": "int"}
+    }
+  },
+  "mergeeditor_takeSideAlpha": "Take {side}",
+  "@mergeeditor_takeSideAlpha": {
+    "placeholders": {
+      "side": {"type": "String"}
+    }
+  },
+  "mergeeditor_takeSideNum": "Take {num}",
+  "@mergeeditor_takeSideNum": {
+    "placeholders": {
+      "num": {"type": "int"}
+    }
+  },
+  "mergeeditor_noBufferErr": "mergeeditor: no conflict buffer loaded",
+  "mergeeditor_unresolvedRemain": "{count, plural, one {# unresolved conflict remains} other {# unresolved conflicts remain}}",
+  "@mergeeditor_unresolvedRemain": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+
+  "msgeditor_defaultTitle": "Edit Description",
+  "msgeditor_commitMessage": "Commit Message",
+  "msgeditor_commitTab": "Commit {index} ({id})",
+  "@msgeditor_commitTab": {
+    "placeholders": {
+      "index": {"type": "int"},
+      "id": {"type": "String"}
+    }
+  },
+
+  "remotes_descPush": "Preview changes with --dry-run, inspect refusals, and stream push progress ({remote})",
+  "@remotes_descPush": {
+    "placeholders": {
+      "remote": {"type": "String"}
+    }
+  },
+  "remotes_descFetch": "Download remote bookmarks and commits ({remote})",
+  "@remotes_descFetch": {
+    "placeholders": {
+      "remote": {"type": "String"}
+    }
+  },
+  "remotes_defaultRemote": "default remote",
+  "remotes_behindWarn": "Remote updates detected for: {names}",
+  "@remotes_behindWarn": {
+    "placeholders": {
+      "names": {"type": "String"}
+    }
+  },
+  "remotes_runningDryRun": "Running jj git push --dry-run…",
+  "remotes_dryRunUnchanged": "Nothing changed (dry-run).",
+  "remotes_fetchDone": "Fetch completed.",
+  "remotes_pushDone": "Push completed.",
+  "remotes_cancelled": "Cancelled",
+  "remotes_backwardsWarn": "Dry-run shows bookmark moving backwards or sideways. Consider fetching or moving bookmarks first.",
+  "remotes_staleWarn": "Remote bookmark info may be stale — fetch before pushing."
+}
+

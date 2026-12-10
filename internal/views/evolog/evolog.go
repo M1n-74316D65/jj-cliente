@@ -4,13 +4,13 @@
 package evolog
 
 import (
-	"fmt"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 )
@@ -74,6 +74,7 @@ type evoMountKey struct {
 	Idx     int
 	FileIdx int
 	Layout  editor.DiffLayout
+	Locale  string
 }
 
 func shortHash(id string) string {
@@ -102,13 +103,13 @@ func View(st *State) {
 			ui.Text(func() string {
 				entries := st.Entries.Get()
 				if cid := st.CommitID.Get(); cid != "" {
-					return fmt.Sprintf("Evolution of %s (%d)", shortHash(cid), len(entries))
+					return i18n.Tf("evolog_headerCid", map[string]any{"id": shortHash(cid), "count": len(entries)})
 				}
-				return fmt.Sprintf("Evolution (%d)", len(entries))
+				return i18n.Tf("evolog_header", map[string]any{"count": len(entries)})
 			}).Style(theme.SectionHdr)
 
 			ui.Show(st.Loading.Get, func() {
-				ui.Text("Loading evolution log…").Style(theme.MutedSmall)
+				ui.Text(func() string { return i18n.T("evolog_loading") }).Style(theme.MutedSmall)
 			})
 		})
 
@@ -128,11 +129,12 @@ func View(st *State) {
 			s.BorderColor(s.Palette.Border),
 		).Children(func() {
 			ui.Dynamic(func() {
+				_ = i18n.Current()
 				entries := st.Entries.Get()
 				selIdx := st.SelectedIdx.Get()
 				if len(entries) == 0 {
 					if !st.Loading.Get() && st.ErrMsg.Get() == "" {
-						ui.Text("Select a revision to inspect its evolution history.").Style(theme.MutedSmall)
+						ui.Text(i18n.TPeek("evolog_empty")).Style(theme.MutedSmall)
 					}
 					return
 				}
@@ -150,7 +152,7 @@ func View(st *State) {
 						borderCol = s.Palette.Accent
 					}
 
-					opDesc := "imported / external commit"
+					opDesc := i18n.TPeek("evolog_importedOp")
 					isSnap := false
 					ts := entry.Commit.Committer.Timestamp
 					if ts == "" {
@@ -160,7 +162,7 @@ func View(st *State) {
 						if d := strings.TrimSpace(entry.Operation.Description); d != "" {
 							opDesc = d
 						} else {
-							opDesc = "(operation)"
+							opDesc = i18n.TPeek("oplog_opPlaceholder")
 						}
 						isSnap = entry.Operation.IsSnapshot
 						if entry.Operation.Time.End != "" {
@@ -170,7 +172,7 @@ func View(st *State) {
 
 					subj := entry.Commit.FirstLineSubject()
 					if subj == "" {
-						subj = "(no description)"
+						subj = i18n.TPeek("evolog_noDescShort")
 					}
 					hasInterDiff := strings.TrimSpace(entry.InterDiff) != ""
 
@@ -194,16 +196,16 @@ func View(st *State) {
 							ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 								ui.Text(shortC).Style(theme.MonoSmall, s.FontWeight(s.Semibold))
 								if hasInterDiff {
-									ui.Text("inter-diff").Style(theme.Pill(theme.BadgeLocalBMBG, theme.BadgeLocalBMText))
+									ui.Text(i18n.TPeek("evolog_interDiffBadge")).Style(theme.Pill(theme.BadgeLocalBMBG, theme.BadgeLocalBMText))
 								}
 								if isSnap {
-									ui.Text("snapshot").Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText))
+									ui.Text(i18n.TPeek("evolog_snapshotBadge")).Style(theme.Pill(theme.BadgeImmutableBG, theme.BadgeImmutableText))
 								}
 								if entry.Operation == nil {
-									ui.Text("imported").Style(theme.Pill(theme.BadgeTagBG, theme.BadgeTagText))
+									ui.Text(i18n.TPeek("evolog_importedBadge")).Style(theme.Pill(theme.BadgeTagBG, theme.BadgeTagText))
 								}
 								if len(entry.Predecessors) > 1 {
-									ui.Text(fmt.Sprintf("%d predecessors", len(entry.Predecessors))).Style(theme.MutedSmall)
+									ui.Text(i18n.TfPeek("evolog_predecessors", map[string]any{"count": len(entry.Predecessors)})).Style(theme.MutedSmall)
 								}
 								ui.Text(opDesc).Style(theme.MutedSmall, s.Grow(1), s.Width(s.Fill), s.Ellipsis("…"))
 								if ts != "" {
@@ -223,12 +225,13 @@ func View(st *State) {
 				Idx:     st.SelectedIdx.Get(),
 				FileIdx: st.SelectedFile.Get(),
 				Layout:  st.Layout.Get(),
+				Locale:  i18n.Current(),
 			}
 		}, func(k evoMountKey) {
 			entries := st.Entries.Peek()
 			if len(entries) == 0 || k.Idx < 0 || k.Idx >= len(entries) {
 				ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(12)).Children(func() {
-					ui.Text("No evolution entry selected.").Style(theme.Muted)
+					ui.Text(i18n.TPeek("evolog_noSelection")).Style(theme.Muted)
 				})
 				return
 			}
@@ -245,8 +248,8 @@ func View(st *State) {
 					s.BorderWidth(0, 0, 1, 0),
 					s.BorderColor(s.Palette.Border),
 				).Children(func() {
-					ui.Text("Version "+shortHash(entry.Commit.CommitID)).Style(theme.MonoSmall, s.FontWeight(s.Semibold))
-					ui.Button("Copy Version Commit ID").Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
+					ui.Text(i18n.TfPeek("evolog_versionHdr", map[string]any{"id": shortHash(entry.Commit.CommitID)})).Style(theme.MonoSmall, s.FontWeight(s.Semibold))
+					ui.Button(i18n.TPeek("evolog_copyCommitID")).Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
 						if st.OnCopyCommitID != nil {
 							st.OnCopyCommitID(entry.Commit.CommitID)
 						}
@@ -256,7 +259,7 @@ func View(st *State) {
 				rawDiff := strings.TrimRight(entry.InterDiff, "\r\n")
 				if strings.TrimSpace(rawDiff) == "" {
 					ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(14)).Children(func() {
-						ui.Text("No content inter-diff in this evolution step (metadata / description change only, or initial version).").Style(theme.MutedSmall)
+						ui.Text(i18n.TPeek("evolog_noInterDiff")).Style(theme.MutedSmall)
 					})
 					return
 				}

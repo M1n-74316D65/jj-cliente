@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/M1n-74316D65/jj-cliente/internal/conflicts"
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 )
 
@@ -66,7 +67,7 @@ type State struct {
 func NewState() *State {
 	return &State{
 		Open:            ui.NewSignal(false),
-		Title:           ui.NewSignal("Resolve Conflicts"),
+		Title:           ui.NewSignal(i18n.TPeek("mergeeditor_title")),
 		Subtitle:        ui.NewSignal(""),
 		FileLabel:       ui.NewSignal(""),
 		ErrorMsg:        ui.NewSignal(""),
@@ -379,9 +380,9 @@ func colorForSide(sideIdx int) s.Color {
 
 func sideButtonLabel(sideIdx int) string {
 	if sideIdx >= 0 && sideIdx < 26 {
-		return fmt.Sprintf("Take %c", rune('A'+sideIdx))
+		return i18n.TfPeek("mergeeditor_takeSideAlpha", map[string]any{"side": string(rune('A' + sideIdx))})
 	}
-	return fmt.Sprintf("Take %d", sideIdx+1)
+	return i18n.TfPeek("mergeeditor_takeSideNum", map[string]any{"num": sideIdx + 1})
 }
 
 func (st *State) buildHunkBlocks(hunks []*conflicts.Hunk) []editor.Block {
@@ -412,7 +413,7 @@ func (st *State) buildHunkBlocks(hunks []*conflicts.Hunk) []editor.Block {
 						s.BorderColor(s.Palette.BorderStrong),
 						s.Radius(5),
 					).Children(func() {
-						ui.Text(fmt.Sprintf("Conflict %d of %d", hIdx+1, total)).
+						ui.Text(i18n.TfPeek("mergeeditor_conflictOf", map[string]any{"index": hIdx + 1, "count": total})).
 							Style(theme.MutedSmall, s.FontWeight(s.Semibold))
 
 						for si := range hunk.Sides {
@@ -424,9 +425,9 @@ func (st *State) buildHunkBlocks(hunks []*conflicts.Hunk) []editor.Block {
 								})
 						}
 
-						bothLabel := "Take both"
+						bothLabel := i18n.TPeek("mergeeditor_takeBoth")
 						if len(hunk.Sides) > 2 {
-							bothLabel = "Take all"
+							bothLabel = i18n.TPeek("mergeeditor_takeAll")
 						}
 						ui.Button(bothLabel).
 							Style(s.Padding(2, 8), s.FontSize(11)).
@@ -435,14 +436,14 @@ func (st *State) buildHunkBlocks(hunks []*conflicts.Hunk) []editor.Block {
 							})
 
 						if len(hunk.Base) > 0 || len(hunk.Bases) > 0 {
-							ui.Button("Base").
+							ui.Button(i18n.TPeek("mergeeditor_base")).
 								Style(s.Padding(2, 8), s.FontSize(11)).
 								OnClick(func() {
 									st.ResolveBase(hIdx)
 								})
 						}
 
-						ui.Button("Edit").
+						ui.Button(i18n.TPeek("mergeeditor_edit")).
 							Style(s.Padding(2, 8), s.FontSize(11)).
 							OnClick(func() {
 								st.FocusHunk(hIdx)
@@ -566,12 +567,12 @@ func (st *State) Save() {
 		return
 	}
 	if st.Editor == nil || st.Editor.Buffer == nil || st.OutputPath == "" {
-		st.ErrorMsg.Set("mergeeditor: no conflict buffer loaded")
+		st.ErrorMsg.Set(i18n.TPeek("mergeeditor_noBufferErr"))
 		return
 	}
 	st.syncConflicts(false)
 	if len(st.Hunks) > 0 && !st.AllowUnresolved.Peek() {
-		st.ErrorMsg.Set(fmt.Sprintf("%d unresolved conflict(s) remain", len(st.Hunks)))
+		st.ErrorMsg.Set(i18n.TfPeek("mergeeditor_unresolvedRemain", map[string]any{"count": len(st.Hunks)}))
 		return
 	}
 
@@ -691,13 +692,13 @@ func View(st *State) {
 				ui.Text(func() string {
 					n := st.HunkCount.Get()
 					if n == 0 {
-						return "All conflicts resolved"
+						return i18n.T("mergeeditor_allResolved")
 					}
 					idx := st.ActiveHunk.Get()
 					if idx < 0 || idx >= n {
 						idx = 0
 					}
-					return fmt.Sprintf("%d of %d unresolved", idx+1, n)
+					return i18n.Tf("mergeeditor_unresolvedCount", map[string]any{"index": idx + 1, "count": n})
 				}).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.Dynamic(func() s.Attr {
 					if st.HunkCount.Get() > 0 {
 						return s.Of(s.TextColor(s.Palette.Danger))
@@ -705,13 +706,13 @@ func View(st *State) {
 					return s.Of(s.TextColor(s.Palette.Success))
 				}))
 
-				ui.Button("Prev conflict").
+				ui.Button(func() string { return i18n.T("mergeeditor_prevConflict") }).
 					Style(s.Padding(4, 10), s.FontSize(12)).
 					Disabled(func() bool { return st.HunkCount.Get() == 0 }).
 					OnClick(func() {
 						st.PrevConflict()
 					})
-				ui.Button("Next conflict").
+				ui.Button(func() string { return i18n.T("mergeeditor_nextConflict") }).
 					Style(s.Padding(4, 10), s.FontSize(12)).
 					Disabled(func() bool { return st.HunkCount.Get() == 0 }).
 					OnClick(func() {
@@ -738,7 +739,7 @@ func View(st *State) {
 				return st.Version.Get()
 			}, func(_ int) {
 				if st.Editor == nil {
-					ui.Text("No conflict file loaded.").Style(theme.Muted)
+					ui.Text(func() string { return i18n.T("mergeeditor_noFile") }).Style(theme.Muted)
 					return
 				}
 				editor.View(st.Editor).Style(s.Width(s.Fill), s.Grow(1))
@@ -747,12 +748,14 @@ func View(st *State) {
 
 		// Footer row: unresolved override toggle + Cancel / Save buttons.
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-			ui.Checkbox(st.AllowUnresolved, "Allow saving unresolved markers")
+			ui.DynamicOn(i18n.Locale.Get, func(string) {
+				ui.Checkbox(st.AllowUnresolved, i18n.TPeek("mergeeditor_allowUnresolved"))
+			})
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Button("Cancel").Style(s.Padding(5, 12)).OnClick(func() {
+				ui.Button(func() string { return i18n.T("common_cancel") }).Style(s.Padding(5, 12)).OnClick(func() {
 					st.Cancel()
 				})
-				ui.Button("Save").Style(
+				ui.Button(func() string { return i18n.T("common_save") }).Style(
 					s.Padding(5, 14),
 					s.Background(s.Palette.Accent),
 					s.TextColor(s.Palette.AccentText),

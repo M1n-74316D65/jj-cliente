@@ -5,5 +5,9 @@
   "version": "0.1.0",
   "license": "Apache-2.0",
   "main": "./cmd/jj-cliente",
-  "out": "build"
+  "out": "build",
+  "i18n": {
+    "dir": "locales",
+    "source": "en"
+  }
 }

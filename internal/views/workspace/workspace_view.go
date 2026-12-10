@@ -23,6 +23,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
 	"github.com/M1n-74316D65/jj-cliente/internal/conflicts"
 	"github.com/M1n-74316D65/jj-cliente/internal/graph"
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
@@ -186,9 +187,9 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 	}
 
 	pal := command.NewState()
-	pal.Label = "Command Palette"
-	pal.Placeholder = "Type a command or revset preset…"
-	pal.EmptyText = "No matching commands"
+	pal.Label = i18n.TPeek("workspace_paletteLabel")
+	pal.Placeholder = i18n.TPeek("workspace_palettePlaceholder")
+	pal.EmptyText = i18n.TPeek("workspace_paletteEmpty")
 
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -236,14 +237,14 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		immEditDialogOpen:   ui.NewSignal(false),
 		immEditDialogMsg:    ui.NewSignal(""),
 		abandonDialogOpen:   ui.NewSignal(false),
-		abandonDialogTitle:  ui.NewSignal("Abandon Revision?"),
+		abandonDialogTitle:  ui.NewSignal(i18n.TPeek("workspace_dialogAbandonTitle")),
 		abandonDialogMsg:    ui.NewSignal(""),
 		restoreDialogOpen:   ui.NewSignal(false),
 		restoreDialogMsg:    ui.NewSignal(""),
 		bmMoveDialogOpen:    ui.NewSignal(false),
 		bmMoveDialogMsg:     ui.NewSignal(""),
 		dropDialogOpen:      ui.NewSignal(false),
-		dropDialogTitle:     ui.NewSignal("Confirm Drop?"),
+		dropDialogTitle:     ui.NewSignal(i18n.TPeek("workspace_dialogConfirmDropTitle")),
 		dropDialogMsg:       ui.NewSignal(""),
 		opRestoreDialogOpen: ui.NewSignal(false),
 		opRestoreDialogMsg:  ui.NewSignal(""),
@@ -619,6 +620,11 @@ func (m *Model) View() {
 		}
 	})
 
+	ui.Watch(i18n.Locale.Get, func(string, string) {
+		m.Palette.Placeholder = i18n.TPeek("workspace_palettePlaceholder")
+		m.Palette.EmptyText = i18n.TPeek("workspace_paletteEmpty")
+	})
+
 	// Only modified shortcuts are registered window-globally (single-key navigation lives on revList.OnKey).
 	ui.Shortcut(ui.Cmd, ui.KeyK, func() {
 		m.Palette.Open.Set(true)
@@ -678,70 +684,72 @@ func (m *Model) View() {
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		// Top Toolbar.
-		ui.Row().Role(ui.RoleToolbar).Label("Repository toolbar").Style(theme.ToolbarStyle, s.Width(s.Fill), s.Justify(s.SpaceBetween)).Children(func() {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text(repoTitle).Style(s.FontSize(14), s.FontWeight(s.Bold))
-				if layout.IsSecondary {
-					ui.Text("secondary workspace").Style(theme.Pill(theme.BadgeWorkspaceBG, theme.BadgeWorkspaceText))
-				}
-				if layout.Colocated {
-					ui.Text("colocated git").Style(theme.Pill(theme.BadgeTagBG, theme.BadgeTagText))
-				}
-				ui.Show(m.LoadingLog.Get, func() {
-					ui.Text("Refreshing…").Style(theme.MutedSmall)
-				})
-			})
-
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-				ui.Button("Fetch").Style(s.Padding(3, 8), s.FontSize(12)).
-					Disabled(m.isReadOnlyAtOp).
-					OnClick(func() {
-						m.OpenFetch()
-					})
-				ui.Button("Push").Style(s.Padding(3, 8), s.FontSize(12)).
-					Disabled(m.isReadOnlyAtOp).
-					OnClick(func() {
-						m.OpenPush()
-					})
-				ui.Button("Undo").Style(s.Padding(3, 8), s.FontSize(12)).
-					Disabled(m.isReadOnlyAtOp).
-					OnClick(func() {
-						m.Undo()
-					})
-				ui.Button("Redo").Style(s.Padding(3, 8), s.FontSize(12)).
-					Disabled(m.isReadOnlyAtOp).
-					OnClick(func() {
-						m.Redo()
-					})
-				ui.Button("Refresh").Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
-					m.Refresh()
-				})
-				ui.Show(func() bool { return !m.OpLogOpen.Get() }, func() {
-					ui.Button("Op Log").Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
-						m.ToggleOpLog()
-					})
-				})
-				ui.Show(m.OpLogOpen.Get, func() {
-					ui.Button("Hide Op Log").Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
-						m.ToggleOpLog()
-					})
-				})
-				ui.Button(func() string {
-					if m.CmdLogOpen.Get() {
-						return "Hide Command Log"
+		ui.DynamicOn(i18n.Locale.Get, func(string) {
+			ui.Row().Role(ui.RoleToolbar).Label(i18n.TPeek("workspace_toolbarLabel")).Style(theme.ToolbarStyle, s.Width(s.Fill), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Text(repoTitle).Style(s.FontSize(14), s.FontWeight(s.Bold))
+					if layout.IsSecondary {
+						ui.Text(i18n.TPeek("workspace_secondaryBadge")).Style(theme.Pill(theme.BadgeWorkspaceBG, theme.BadgeWorkspaceText))
 					}
-					return fmt.Sprintf("Command Log (%d)", len(m.CmdEntries.Get()))
-				}).Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
-					m.ToggleCmdLog()
-				})
-				ui.Button("Palette").Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
-					m.Palette.Open.Set(true)
-				})
-				if m.OnOpenRepoDialog != nil {
-					ui.Button("Open…").Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
-						m.OnOpenRepoDialog()
+					if layout.Colocated {
+						ui.Text(i18n.TPeek("workspace_colocatedBadge")).Style(theme.Pill(theme.BadgeTagBG, theme.BadgeTagText))
+					}
+					ui.Show(m.LoadingLog.Get, func() {
+						ui.Text(func() string { return i18n.T("workspace_refreshing") }).Style(theme.MutedSmall)
 					})
-				}
+				})
+
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Button(i18n.TPeek("workspace_fetch")).Style(s.Padding(3, 8), s.FontSize(12)).
+						Disabled(m.isReadOnlyAtOp).
+						OnClick(func() {
+							m.OpenFetch()
+						})
+					ui.Button(i18n.TPeek("workspace_push")).Style(s.Padding(3, 8), s.FontSize(12)).
+						Disabled(m.isReadOnlyAtOp).
+						OnClick(func() {
+							m.OpenPush()
+						})
+					ui.Button(i18n.TPeek("workspace_undo")).Style(s.Padding(3, 8), s.FontSize(12)).
+						Disabled(m.isReadOnlyAtOp).
+						OnClick(func() {
+							m.Undo()
+						})
+					ui.Button(i18n.TPeek("workspace_redo")).Style(s.Padding(3, 8), s.FontSize(12)).
+						Disabled(m.isReadOnlyAtOp).
+						OnClick(func() {
+							m.Redo()
+						})
+					ui.Button(i18n.TPeek("common_refresh")).Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
+						m.Refresh()
+					})
+					ui.Show(func() bool { return !m.OpLogOpen.Get() }, func() {
+						ui.Button(i18n.TPeek("workspace_opLog")).Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
+							m.ToggleOpLog()
+						})
+					})
+					ui.Show(m.OpLogOpen.Get, func() {
+						ui.Button(i18n.TPeek("workspace_hideOpLog")).Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
+							m.ToggleOpLog()
+						})
+					})
+					ui.Button(func() string {
+						if m.CmdLogOpen.Get() {
+							return i18n.T("workspace_hideCmdLog")
+						}
+						return i18n.Tf("workspace_commandLogCount", map[string]any{"count": len(m.CmdEntries.Get())})
+					}).Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
+						m.ToggleCmdLog()
+					})
+					ui.Button(i18n.TPeek("workspace_palette")).Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
+						m.Palette.Open.Set(true)
+					})
+					if m.OnOpenRepoDialog != nil {
+						ui.Button(i18n.TPeek("workspace_openEllipsis")).Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
+							m.OnOpenRepoDialog()
+						})
+					}
+				})
 			})
 		})
 
@@ -757,9 +765,9 @@ func (m *Model) View() {
 				s.BorderColor(theme.WarnBannerBorder),
 			).Children(func() {
 				ui.Text(func() string {
-					return fmt.Sprintf("Viewing repo at operation %s — read-only", oplog.ShortOpID(m.AtOpID.Get()))
+					return i18n.Tf("workspace_atOpBanner", map[string]any{"opId": oplog.ShortOpID(m.AtOpID.Get())})
 				}).Style(s.TextColor(theme.WarnBannerText), s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1), s.Width(s.Fill))
-				ui.Button("Return to present").Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
+				ui.Button(func() string { return i18n.T("workspace_returnPresent") }).Style(s.Padding(2, 8), s.FontSize(11)).OnClick(func() {
 					m.ExitAtOp()
 				})
 			})
@@ -776,9 +784,9 @@ func (m *Model) View() {
 				s.BorderWidth(0, 0, 1, 0),
 				s.BorderColor(theme.WarnBannerBorder),
 			).Children(func() {
-				ui.Text("Working copy is stale — automatic snapshots paused.").Style(s.TextColor(theme.WarnBannerText), s.FontSize(12), s.FontWeight(s.Semibold))
+				ui.Text(func() string { return i18n.T("workspace_staleBanner") }).Style(s.TextColor(theme.WarnBannerText), s.FontSize(12), s.FontWeight(s.Semibold))
 				ui.Text(m.StaleWarning).Style(theme.MutedSmall, s.Grow(1), s.Width(s.Fill), s.Ellipsis("…"))
-				ui.Button("Update stale").Style(s.Padding(2, 8), s.FontSize(11)).
+				ui.Button(func() string { return i18n.T("workspace_updateStale") }).Style(s.Padding(2, 8), s.FontSize(11)).
 					Disabled(m.isReadOnlyAtOp).
 					OnClick(func() {
 						m.UpdateStaleWorkingCopy()
@@ -797,7 +805,7 @@ func (m *Model) View() {
 				s.BorderColor(theme.WarnBannerBorder),
 			).Children(func() {
 				ui.Text(m.WatchWarning).Style(s.TextColor(theme.WarnBannerText), s.FontSize(12), s.Grow(1), s.Width(s.Fill))
-				ui.Button("Dismiss").Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
+				ui.Button(func() string { return i18n.T("common_dismiss") }).Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
 					m.WatchWarning.Set("")
 				})
 			})
@@ -814,7 +822,7 @@ func (m *Model) View() {
 				s.BorderColor(theme.WarnBannerBorder),
 			).Children(func() {
 				ui.Text(m.SnapshotWarning).Style(s.TextColor(theme.WarnBannerText), s.FontSize(12), s.Grow(1), s.Width(s.Fill))
-				ui.Button("Dismiss").Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
+				ui.Button(func() string { return i18n.T("common_dismiss") }).Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
 					m.SnapshotWarning.Set("")
 				})
 			})
@@ -822,8 +830,10 @@ func (m *Model) View() {
 
 		// Primary Split Pane: Log/Bookmarks tabs on left, Details + Diff on right.
 		ui.Split(m.SplitWidth, func() {
-			ui.Column().Role(ui.RoleRegion).Label("Repository log and bookmarks").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-				ui.Tabs(m.LeftTab, "Log", "Bookmarks")
+			ui.Column().Role(ui.RoleRegion).Label(i18n.TPeek("workspace_leftRegionLabel")).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				ui.DynamicOn(i18n.Locale.Get, func(string) {
+					ui.Tabs(m.LeftTab, i18n.TPeek("workspace_tabLog"), i18n.TPeek("workspace_tabBookmarks"))
+				})
 				ui.TabPanels(m.LeftTab, func() {
 					logview.View(m.LogState)
 				}, func() {
@@ -831,11 +841,13 @@ func (m *Model) View() {
 				}).Style(s.Grow(1), s.Width(s.Fill))
 			})
 		}, func() {
-			ui.Column().Role(ui.RoleRegion).Label("Revision details and changes").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Column().Role(ui.RoleRegion).Label(i18n.TPeek("workspace_rightRegionLabel")).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 				details.View(m.Revision, m.LoadingRev, m.RevError, m.copyText, func(targetID string) {
 					m.SelectedCommitID.Set(targetID)
 				}, m.DescribeState, m.OpenDivergence)
-				ui.Tabs(m.RightTab, "Changes", "Evolog", "Annotate")
+				ui.DynamicOn(i18n.Locale.Get, func(string) {
+					ui.Tabs(m.RightTab, i18n.TPeek("workspace_tabChanges"), i18n.TPeek("workspace_tabEvolog"), i18n.TPeek("workspace_tabAnnotate"))
+				})
 				ui.TabPanels(m.RightTab, func() {
 					diffview.View(m.DiffState)
 				}, func() {
@@ -875,48 +887,51 @@ func (m *Model) View() {
 	remotes.View(m.RemotesState)
 	askpass.View(m.AskpassState)
 	command.Palette(m.Palette, m.paletteItems, m.runCommand)
-	ui.AlertDialog(m.immEditDialogOpen, "Revision is immutable", m.immEditDialogMsg,
-		ui.AlertButton{Label: "Cancel"},
-		ui.AlertButton{Label: "Create Child (jj new)", OnClick: func() {
-			m.NewChild(m.immEditTargetCommit)
-		}},
-	)
-	ui.AlertDialog(m.abandonDialogOpen, m.abandonDialogTitle, m.abandonDialogMsg,
-		ui.AlertButton{Label: "Cancel"},
-		ui.AlertButton{Label: "Abandon", Destructive: true, OnClick: func() {
-			m.executeAbandon(m.abandonTargetIDs)
-		}},
-	)
-	ui.AlertDialog(m.restoreDialogOpen, "Restore from Parent?", m.restoreDialogMsg,
-		ui.AlertButton{Label: "Cancel"},
-		ui.AlertButton{Label: "Restore", Destructive: true, OnClick: func() {
-			m.executeRestore(m.restoreFromID, m.restoreIntoID)
-		}},
-	)
-	ui.AlertDialog(m.bmMoveDialogOpen, "Move Bookmark?", m.bmMoveDialogMsg,
-		ui.AlertButton{Label: "Cancel"},
-		ui.AlertButton{Label: "Confirm Move", OnClick: func() {
-			m.MoveBookmark(m.bmMoveName, m.bmMoveTarget)
-		}},
-	)
-	ui.AlertDialog(m.dropDialogOpen, m.dropDialogTitle, m.dropDialogMsg,
-		ui.AlertButton{Label: "Cancel"},
-		ui.AlertButton{Label: "Confirm Drop", OnClick: func() {
-			m.executeDrop(m.dropSourceIDs, m.dropTargetID, m.dropZone, m.dropAction)
-		}},
-	)
-	ui.AlertDialog(m.opRestoreDialogOpen, "Restore Repository Operation?", m.opRestoreDialogMsg,
-		ui.AlertButton{Label: "Cancel"},
-		ui.AlertButton{Label: "Confirm Restore", Destructive: true, OnClick: func() {
-			m.executeOpRestore(m.opRestoreTargetID)
-		}},
-	)
-	ui.AlertDialog(m.opRevertDialogOpen, "Revert Repository Operation?", m.opRevertDialogMsg,
-		ui.AlertButton{Label: "Cancel"},
-		ui.AlertButton{Label: "Confirm Revert", Destructive: true, OnClick: func() {
-			m.executeOpRevert(m.opRevertTargetID)
-		}},
-	)
+	ui.DynamicOn(i18n.Locale.Get, func(string) {
+		cancelLbl := i18n.TPeek("common_cancel")
+		ui.AlertDialog(m.immEditDialogOpen, i18n.TPeek("workspace_dialogImmutableTitle"), m.immEditDialogMsg,
+			ui.AlertButton{Label: cancelLbl},
+			ui.AlertButton{Label: i18n.TPeek("workspace_dialogCreateChild"), OnClick: func() {
+				m.NewChild(m.immEditTargetCommit)
+			}},
+		)
+		ui.AlertDialog(m.abandonDialogOpen, m.abandonDialogTitle, m.abandonDialogMsg,
+			ui.AlertButton{Label: cancelLbl},
+			ui.AlertButton{Label: i18n.TPeek("workspace_dialogAbandonAction"), Destructive: true, OnClick: func() {
+				m.executeAbandon(m.abandonTargetIDs)
+			}},
+		)
+		ui.AlertDialog(m.restoreDialogOpen, i18n.TPeek("workspace_dialogRestoreTitle"), m.restoreDialogMsg,
+			ui.AlertButton{Label: cancelLbl},
+			ui.AlertButton{Label: i18n.TPeek("workspace_dialogRestoreAction"), Destructive: true, OnClick: func() {
+				m.executeRestore(m.restoreFromID, m.restoreIntoID)
+			}},
+		)
+		ui.AlertDialog(m.bmMoveDialogOpen, i18n.TPeek("workspace_dialogMoveBookmarkTitle"), m.bmMoveDialogMsg,
+			ui.AlertButton{Label: cancelLbl},
+			ui.AlertButton{Label: i18n.TPeek("workspace_dialogConfirmMove"), OnClick: func() {
+				m.MoveBookmark(m.bmMoveName, m.bmMoveTarget)
+			}},
+		)
+		ui.AlertDialog(m.dropDialogOpen, m.dropDialogTitle, m.dropDialogMsg,
+			ui.AlertButton{Label: cancelLbl},
+			ui.AlertButton{Label: i18n.TPeek("workspace_dialogConfirmDropAction"), OnClick: func() {
+				m.executeDrop(m.dropSourceIDs, m.dropTargetID, m.dropZone, m.dropAction)
+			}},
+		)
+		ui.AlertDialog(m.opRestoreDialogOpen, i18n.TPeek("workspace_dialogOpRestoreTitle"), m.opRestoreDialogMsg,
+			ui.AlertButton{Label: cancelLbl},
+			ui.AlertButton{Label: i18n.TPeek("workspace_dialogConfirmRestore"), Destructive: true, OnClick: func() {
+				m.executeOpRestore(m.opRestoreTargetID)
+			}},
+		)
+		ui.AlertDialog(m.opRevertDialogOpen, i18n.TPeek("workspace_dialogOpRevertTitle"), m.opRevertDialogMsg,
+			ui.AlertButton{Label: cancelLbl},
+			ui.AlertButton{Label: i18n.TPeek("workspace_dialogConfirmRevert"), Destructive: true, OnClick: func() {
+				m.executeOpRevert(m.opRevertTargetID)
+			}},
+		)
+	})
 }
 
 // NotifyWarnings surfaces non-fatal Jujutsu warnings emitted on stderr as toasts.
@@ -928,13 +943,13 @@ func (m *Model) NotifyWarnings(warnings []jj.WarningKind, stderr string) {
 		for _, w := range warnings {
 			switch w {
 			case jj.WarnBookmarkBackwards:
-				m.Toasts.Push("Bookmark moved backwards or sideways", toast.SeverityWarn, "", nil)
+				m.Toasts.Push(i18n.TPeek("workspace_toastWarnBookmarkBackwards"), toast.SeverityWarn, "", nil)
 			case jj.WarnBookmarkConflict:
-				m.Toasts.Push("Some bookmarks have conflicts", toast.SeverityWarn, "", nil)
+				m.Toasts.Push(i18n.TPeek("workspace_toastWarnBookmarkConflict"), toast.SeverityWarn, "", nil)
 			case jj.WarnNothingToDescribe:
-				m.Toasts.Push("Nothing to describe", toast.SeverityWarn, "", nil)
+				m.Toasts.Push(i18n.TPeek("workspace_toastWarnNothingToDescribe"), toast.SeverityWarn, "", nil)
 			case jj.WarnConcurrentOp:
-				m.Toasts.Push("Concurrent repository modification resolved", toast.SeverityWarn, "", nil)
+				m.Toasts.Push(i18n.TPeek("workspace_toastWarnConcurrentOp"), toast.SeverityWarn, "", nil)
 			}
 		}
 	})
@@ -945,7 +960,7 @@ func (m *Model) NotifyStale(stale bool, msg string) {
 	m.dispatch(func() {
 		if stale {
 			if strings.TrimSpace(msg) == "" {
-				msg = "Run `jj workspace update-stale` to recover the working copy."
+				msg = i18n.TPeek("workspace_staleDefault")
 			}
 			m.StaleWarning.Set(msg)
 		} else {
@@ -1123,7 +1138,7 @@ func (m *Model) RunWriteOp(op repo.WriteOp, onSuccess func(repo.WriteResult)) {
 	}
 	if m.isReadOnlyState() {
 		if m.Toasts != nil {
-			m.Toasts.Push("Write operations disabled in read-only --at-op mode", toast.SeverityWarn, "", nil)
+			m.Toasts.Push(i18n.TPeek("workspace_toastReadOnlyAtOp"), toast.SeverityWarn, "", nil)
 		}
 		return
 	}
@@ -1138,7 +1153,7 @@ func (m *Model) RunWriteOp(op repo.WriteOp, onSuccess func(repo.WriteResult)) {
 				return
 			}
 			if op.Undoable && op.Label != "" && m.Toasts != nil {
-				m.Toasts.Push(op.Label+" completed", toast.SeverityInfo, "Undo", func() {
+				m.Toasts.Push(i18n.TfPeek("workspace_toastCompleted", map[string]any{"label": op.Label}), toast.SeverityInfo, i18n.TPeek("workspace_undo"), func() {
 					m.Undo()
 				})
 			}
@@ -1162,7 +1177,7 @@ func (m *Model) RunInteractiveTool(label, title, subtitle string, op repo.WriteO
 	}
 	if m.isReadOnlyState() {
 		if m.Toasts != nil {
-			m.Toasts.Push("Write operations disabled in read-only --at-op mode", toast.SeverityWarn, "", nil)
+			m.Toasts.Push(i18n.TPeek("workspace_toastReadOnlyAtOp"), toast.SeverityWarn, "", nil)
 		}
 		return
 	}
@@ -1175,7 +1190,7 @@ func (m *Model) RunInteractiveTool(label, title, subtitle string, op repo.WriteO
 				stderrText := string(res.Res.Stderr)
 				if strings.Contains(errText, "cancelled by user") || strings.Contains(stderrText, "cancelled by user") {
 					if m.Toasts != nil && label != "" {
-						m.Toasts.Push(label+" cancelled", toast.SeverityInfo, "", nil)
+						m.Toasts.Push(i18n.TfPeek("workspace_toastCancelled", map[string]any{"label": label}), toast.SeverityInfo, "", nil)
 					}
 					return
 				}
@@ -1185,7 +1200,7 @@ func (m *Model) RunInteractiveTool(label, title, subtitle string, op repo.WriteO
 				return
 			}
 			if op.Undoable && op.Label != "" && m.Toasts != nil {
-				m.Toasts.Push(op.Label+" completed", toast.SeverityInfo, "Undo", func() {
+				m.Toasts.Push(i18n.TfPeek("workspace_toastCompleted", map[string]any{"label": op.Label}), toast.SeverityInfo, i18n.TPeek("workspace_undo"), func() {
 					m.Undo()
 				})
 			}
@@ -1779,7 +1794,7 @@ func (m *Model) EditRevision(row jj.LogRow) {
 			short = row.CommitID
 		}
 		m.immEditTargetCommit = row.CommitID
-		m.immEditDialogMsg.Set(fmt.Sprintf("Revision %s is immutable. Create a child revision with `jj new` instead?", short))
+		m.immEditDialogMsg.Set(i18n.TfPeek("workspace_immEditMsg", map[string]any{"rev": short}))
 		m.immEditDialogOpen.Set(true)
 		return
 	}
@@ -1816,11 +1831,11 @@ func (m *Model) AbandonRevisions(rows []jj.LogRow, confirm bool) {
 			if short == "" {
 				short = ids[0]
 			}
-			m.abandonDialogTitle.Set("Abandon Revision?")
-			m.abandonDialogMsg.Set(fmt.Sprintf("Abandon revision %s? You can undo this afterwards with Undo.", short))
+			m.abandonDialogTitle.Set(i18n.TPeek("workspace_dialogAbandonTitle"))
+			m.abandonDialogMsg.Set(i18n.TfPeek("workspace_abandonSingleMsg", map[string]any{"rev": short}))
 		} else {
-			m.abandonDialogTitle.Set(fmt.Sprintf("Abandon %d Revisions?", len(ids)))
-			m.abandonDialogMsg.Set(fmt.Sprintf("Abandon %d selected revisions? You can undo this afterwards with Undo.", len(ids)))
+			m.abandonDialogTitle.Set(i18n.TfPeek("workspace_abandonMultipleTitle", map[string]any{"count": len(ids)}))
+			m.abandonDialogMsg.Set(i18n.TfPeek("workspace_abandonMultipleMsg", map[string]any{"count": len(ids)}))
 		}
 		m.abandonDialogOpen.Set(true)
 		return
@@ -1887,7 +1902,7 @@ func (m *Model) RestoreFromParent(row jj.LogRow) {
 	}
 	m.restoreFromID = row.Parents[0]
 	m.restoreIntoID = row.CommitID
-	m.restoreDialogMsg.Set(fmt.Sprintf("Restore all files in %s from its parent revision?", short))
+	m.restoreDialogMsg.Set(i18n.TfPeek("workspace_restoreMsg", map[string]any{"rev": short}))
 	m.restoreDialogOpen.Set(true)
 }
 
@@ -2172,9 +2187,9 @@ func (m *Model) ConfirmOpRestore(op jj.OpEntry) {
 	m.opRestoreTargetID = op.ID
 	desc := strings.TrimSpace(op.Description)
 	if desc == "" {
-		desc = "(operation)"
+		desc = i18n.TPeek("oplog_opPlaceholder")
 	}
-	m.opRestoreDialogMsg.Set(fmt.Sprintf("Restore repository to operation %s (%s)?\nThis creates a new operation matching that state and can be reversed with Undo.", oplog.ShortOpID(op.ID), desc))
+	m.opRestoreDialogMsg.Set(i18n.TfPeek("workspace_opRestoreMsg", map[string]any{"id": oplog.ShortOpID(op.ID), "desc": desc}))
 	m.opRestoreDialogOpen.Set(true)
 }
 
@@ -2211,9 +2226,9 @@ func (m *Model) ConfirmOpRevert(op jj.OpEntry) {
 	m.opRevertTargetID = op.ID
 	desc := strings.TrimSpace(op.Description)
 	if desc == "" {
-		desc = "(operation)"
+		desc = i18n.TPeek("oplog_opPlaceholder")
 	}
-	m.opRevertDialogMsg.Set(fmt.Sprintf("Revert operation %s (%s)?\nThis applies the inverse of that operation as a new operation and can be reversed with Undo.", oplog.ShortOpID(op.ID), desc))
+	m.opRevertDialogMsg.Set(i18n.TfPeek("workspace_opRevertMsg", map[string]any{"id": oplog.ShortOpID(op.ID), "desc": desc}))
 	m.opRevertDialogOpen.Set(true)
 }
 
@@ -2476,16 +2491,16 @@ func (m *Model) HandleDropRevisions(sourceIDs []string, targetCommitID string, z
 	}
 	if len(sourceIDs) > 1 || action == logview.DropSquash {
 		preview := logview.FormatDropCommand(logview.DragPayload{CommitIDs: sourceIDs}, targetCommitID, "", zone, action)
-		title := "Confirm Rebase?"
+		title := i18n.TPeek("workspace_confirmRebaseTitle")
 		if action == logview.DropSquash {
-			title = "Confirm Squash?"
+			title = i18n.TPeek("workspace_confirmSquashTitle")
 		}
 		m.dropSourceIDs = slices.Clone(sourceIDs)
 		m.dropTargetID = targetCommitID
 		m.dropZone = zone
 		m.dropAction = action
 		m.dropDialogTitle.Set(title)
-		m.dropDialogMsg.Set(fmt.Sprintf("Run `%s`?", preview))
+		m.dropDialogMsg.Set(i18n.TfPeek("workspace_confirmRunCmd", map[string]any{"cmd": preview}))
 		m.dropDialogOpen.Set(true)
 		return
 	}
@@ -2608,7 +2623,7 @@ func (m *Model) ConfirmMoveBookmark(name, toRev string) {
 	}
 	m.bmMoveName = name
 	m.bmMoveTarget = toRev
-	m.bmMoveDialogMsg.Set(fmt.Sprintf("Move bookmark %q to %s? (jj allows moving backwards/sideways with warning; undoable via Undo.)", name, short))
+	m.bmMoveDialogMsg.Set(i18n.TfPeek("workspace_bmMoveMsg", map[string]any{"name": name, "rev": short}))
 	m.bmMoveDialogOpen.Set(true)
 }
 
@@ -3042,69 +3057,72 @@ func (m *Model) rebuildLogItems() {
 }
 
 func (m *Model) paletteItems() []command.Item {
+	loc := i18n.Current()
+	t := func(k string) string { return i18n.FormatIn(loc, k, nil) }
+
 	b := m.Revision.Get()
 	hasSel := b != nil
 	isWC := b != nil && b.Details.WC
 	ro := m.isReadOnlyAtOp()
 
-	layoutLabel := "Switch Diff to Split View"
+	layoutLabel := t("palette_switchDiffSplit")
 	if m.DiffLayout.Get() == editor.DiffSplit {
-		layoutLabel = "Switch Diff to Unified View"
+		layoutLabel = t("palette_switchDiffUnified")
 	}
-	cmdLogLabel := "Show Command Log Drawer"
+	cmdLogLabel := t("palette_showCmdLog")
 	if m.CmdLogOpen.Get() {
-		cmdLogLabel = "Hide Command Log Drawer"
+		cmdLogLabel = t("palette_hideCmdLog")
 	}
-	opLogLabel := "Show Operation Log Drawer"
+	opLogLabel := t("palette_showOpLog")
 	if m.OpLogOpen != nil && m.OpLogOpen.Get() {
-		opLogLabel = "Hide Operation Log Drawer"
+		opLogLabel = t("palette_hideOpLog")
 	}
-	rawLabel := "Show Raw Graph Gutter"
+	rawLabel := t("palette_showRawGraph")
 	if m.ShowRawGraph.Get() {
-		rawLabel = "Hide Raw Graph Gutter"
+		rawLabel = t("palette_hideRawGraph")
 	}
-	gitLabel := "Show Colocated @git Bookmarks"
+	gitLabel := t("palette_showGitRemote")
 	if m.ShowGitRemote.Get() {
-		gitLabel = "Hide Colocated @git Bookmarks"
+		gitLabel = t("palette_hideGitRemote")
 	}
 
 	canEdit := !ro && m.DescribeState != nil && m.DescribeState.CanEdit.Get()
 	canCommit := !ro && m.DescribeState != nil && m.DescribeState.CanCommit.Get()
 
 	items := []command.Item{
-		{ID: "refresh", Title: "Refresh Repository Log", Keywords: "reload sync", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyR}},
-		{ID: "describe-save", Title: "Save Revision Description", Keywords: "describe save commit message", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyS}, Disabled: !canEdit},
-		{ID: "commit-wc", Title: "Commit Working Copy (@)", Keywords: "commit working copy save", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyEnter}, Disabled: !canCommit},
-		{ID: "undo", Title: "Undo Last Operation", Keywords: "undo revert op", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyZ}, Disabled: ro},
-		{ID: "redo", Title: "Redo Undone Operation", Keywords: "redo op", Shortcut: ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyZ}, Disabled: ro},
-		{ID: "focus-revset", Title: "Focus Revset Filter Bar", Keywords: "search filter revset", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyF}},
-		{ID: "jump-wc", Title: "Jump to Working Copy (@)", Keywords: "working copy current @"},
+		{ID: "refresh", Title: t("palette_refresh"), Keywords: "reload sync", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyR}},
+		{ID: "describe-save", Title: t("palette_describeSave"), Keywords: "describe save commit message", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyS}, Disabled: !canEdit},
+		{ID: "commit-wc", Title: t("palette_commitWC"), Keywords: "commit working copy save", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyEnter}, Disabled: !canCommit},
+		{ID: "undo", Title: t("palette_undo"), Keywords: "undo revert op", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyZ}, Disabled: ro},
+		{ID: "redo", Title: t("palette_redo"), Keywords: "redo op", Shortcut: ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyZ}, Disabled: ro},
+		{ID: "focus-revset", Title: t("palette_focusRevset"), Keywords: "search filter revset", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyF}},
+		{ID: "jump-wc", Title: t("palette_jumpWC"), Keywords: "working copy current @"},
 		{ID: "toggle-diff", Title: layoutLabel, Keywords: "unified split diff", Shortcut: ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyD}},
 		{ID: "toggle-cmdlog", Title: cmdLogLabel, Keywords: "command log cli", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyL}},
 		{ID: "toggle-oplog", Title: opLogLabel, Keywords: "operation log history time travel at-op restore revert", Shortcut: ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyO}},
-		{ID: "exit-at-op", Title: "Return to Present (Exit --at-op Preview)", Keywords: "at-op exit read-only present", Disabled: !ro},
+		{ID: "exit-at-op", Title: t("palette_exitAtOp"), Keywords: "at-op exit read-only present", Disabled: !ro},
 		{ID: "toggle-raw-graph", Title: rawLabel, Keywords: "graph unicode debug"},
 		{ID: "toggle-git-remote", Title: gitLabel, Keywords: "colocated git bookmark remote"},
-		{ID: "copy-change", Title: "Copy Selected Change ID", Keywords: "clipboard change id", Disabled: !hasSel},
-		{ID: "copy-commit", Title: "Copy Selected Commit ID", Keywords: "clipboard commit sha id", Disabled: !hasSel},
-		{ID: "compare-wc", Title: "Compare Selected Revision with @", Keywords: "diff interdiff compare", Disabled: !hasSel || isWC},
-		{ID: "rebase", Title: "Rebase Selected Revision(s)…", Keywords: "rebase move onto after before", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable},
-		{ID: "split", Title: "Divide / Partition Commit…", Keywords: "interactive hunk commit split", Shortcut: ui.KeyShortcut{Mods: ui.Shift, Key: ui.KeyS}, Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable},
-		{ID: "squash-interactive", Title: "Squash Revision Interactively…", Keywords: "squash interactive tool", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable || len(b.Details.Parents) == 0},
-		{ID: "restore-interactive", Title: "Restore Revision Interactively…", Keywords: "restore revert interactive tool", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable || len(b.Details.Parents) == 0},
-		{ID: "diffedit", Title: "Diff Edit Revision…", Keywords: "diffedit touch up hunk", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable},
-		{ID: "resolve", Title: "Resolve Conflicts…", Keywords: "conflict merge resolve", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable || !b.Details.Conflict},
-		{ID: "resolve-divergence", Title: "Resolve Divergence…", Keywords: "divergent change resolve", Disabled: ro || !hasSel || !b.Details.Divergent},
-		{ID: "git-fetch", Title: "Git Fetch from Remote…", Keywords: "fetch remote pull sync", Disabled: ro},
-		{ID: "git-push", Title: "Git Push to Remote…", Keywords: "push remote publish bookmark", Disabled: ro},
-		{ID: "update-stale", Title: "Update Stale Working Copy", Keywords: "workspace stale recover", Disabled: ro || m.StaleWarning.Get() == ""},
-		{ID: "open-repo", Title: "Open Repository…", Keywords: "workspace switch window", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyO}, Disabled: m.OnOpenRepoDialog == nil},
+		{ID: "copy-change", Title: t("palette_copyChange"), Keywords: "clipboard change id", Disabled: !hasSel},
+		{ID: "copy-commit", Title: t("palette_copyCommit"), Keywords: "clipboard commit sha id", Disabled: !hasSel},
+		{ID: "compare-wc", Title: t("palette_compareWC"), Keywords: "diff interdiff compare", Disabled: !hasSel || isWC},
+		{ID: "rebase", Title: t("palette_rebase"), Keywords: "rebase move onto after before", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable},
+		{ID: "split", Title: t("palette_split"), Keywords: "interactive hunk commit split", Shortcut: ui.KeyShortcut{Mods: ui.Shift, Key: ui.KeyS}, Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable},
+		{ID: "squash-interactive", Title: t("palette_squashInteractive"), Keywords: "squash interactive tool", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable || len(b.Details.Parents) == 0},
+		{ID: "restore-interactive", Title: t("palette_restoreInteractive"), Keywords: "restore revert interactive tool", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable || len(b.Details.Parents) == 0},
+		{ID: "diffedit", Title: t("palette_diffedit"), Keywords: "diffedit touch up hunk", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable},
+		{ID: "resolve", Title: t("palette_resolve"), Keywords: "conflict merge resolve", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable || !b.Details.Conflict},
+		{ID: "resolve-divergence", Title: t("palette_resolveDivergence"), Keywords: "divergent change resolve", Disabled: ro || !hasSel || !b.Details.Divergent},
+		{ID: "git-fetch", Title: t("palette_gitFetch"), Keywords: "fetch remote pull sync", Disabled: ro},
+		{ID: "git-push", Title: t("palette_gitPush"), Keywords: "push remote publish bookmark", Disabled: ro},
+		{ID: "update-stale", Title: t("palette_updateStale"), Keywords: "workspace stale recover", Disabled: ro || m.StaleWarning.Get() == ""},
+		{ID: "open-repo", Title: t("palette_openRepo"), Keywords: "workspace switch window", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyO}, Disabled: m.OnOpenRepoDialog == nil},
 	}
 
 	for _, preset := range logview.Presets {
 		items = append(items, command.Item{
 			ID:       "preset:" + preset,
-			Title:    "Revset Preset: " + preset,
+			Title:    i18n.FormatIn(loc, "workspace_revsetPreset", map[string]any{"preset": preset}),
 			Keywords: "revset filter " + preset,
 		})
 	}
@@ -3227,7 +3245,7 @@ func (m *Model) copyText(text string) {
 	}
 	if m.lastStatusCtx != nil {
 		m.lastStatusCtx.WriteClipboard(text)
-		m.lastStatusCtx.Toast("Copied to clipboard")
+		m.lastStatusCtx.Toast(i18n.TPeek("workspace_toastCopied"))
 	}
 }
 
