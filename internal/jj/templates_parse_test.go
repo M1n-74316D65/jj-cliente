@@ -614,6 +614,39 @@ func TestTemplates_DeletedLocalTrackedBookmarkAheadCountNil(t *testing.T) {
 	if !foundDetailsRemote {
 		t.Fatalf("DetailsTemplate missing foo@origin on commit %s\nstdout:\n%s", targetCommit, detailsRes.Stdout)
 	}
+
+	// Step 7: AnnotateTemplate live against nested path with multiple hunks.
+	mustWrite("new", targetCommit, "-m", "annotate-base")
+	mustMkdirAll(t, filepath.Join(repoDir, "sub"))
+	mustWriteFile(t, filepath.Join(repoDir, "sub", "ann.txt"), "alpha\nbeta\n")
+	mustWrite("status")
+	annC1 := strings.TrimSpace(string(mustRead("log", "--no-graph", "-r", "@", "-T", "commit_id").Stdout))
+
+	mustWrite("new", annC1, "-m", "annotate-edit")
+	mustWriteFile(t, filepath.Join(repoDir, "sub", "ann.txt"), "alpha\nbeta-edited\ngamma\n")
+	mustWrite("status")
+	annC2 := strings.TrimSpace(string(mustRead("log", "--no-graph", "-r", "@", "-T", "commit_id").Stdout))
+
+	annRes := mustRead(jj.FileAnnotateArgs(annC2, filepath.Join("sub", "ann.txt"), jj.AnnotateTemplate(ver))...)
+	annLines, err := jj.ParseAnnotate(annRes.Stdout)
+	if err != nil {
+		t.Fatalf("ParseAnnotate failed: %v\nstdout:\n%s", err, annRes.Stdout)
+	}
+	if len(annLines) != 3 {
+		t.Fatalf("len(annLines) = %d, want 3; lines=%+v", len(annLines), annLines)
+	}
+	if annLines[0].CommitID != annC1 || annLines[0].Content != "alpha" || !annLines[0].FirstLineInHunk || annLines[0].Author.Email != "alice@example.com" {
+		t.Fatalf("annLines[0] = %+v, want commit=%s line 1 alpha", annLines[0], annC1)
+	}
+	if annLines[1].CommitID != annC2 || annLines[1].Content != "beta-edited" || !annLines[1].FirstLineInHunk {
+		t.Fatalf("annLines[1] = %+v, want commit=%s first in hunk 2 beta-edited", annLines[1], annC2)
+	}
+	if annLines[2].CommitID != annC2 || annLines[2].Content != "gamma" || annLines[2].FirstLineInHunk {
+		t.Fatalf("annLines[2] = %+v, want commit=%s continuation line gamma", annLines[2], annC2)
+	}
+	if annLines[0].ChangeShort.Prefix+annLines[0].ChangeShort.Rest == "" {
+		t.Fatalf("expected non-empty ChangeShort: %+v", annLines[0].ChangeShort)
+	}
 }
 
 func TestTemplates_OriginVsInheritedConflictAndRoot(t *testing.T) {

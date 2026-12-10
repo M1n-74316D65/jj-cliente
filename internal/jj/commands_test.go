@@ -1,6 +1,7 @@
 package jj_test
 
 import (
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -352,6 +353,16 @@ func TestCommandBuilders(t *testing.T) {
 				name: "GitInitArgs_no_colocate",
 				got:  jj.GitInitArgs("/tmp/plain", false),
 				want: []string{"git", "init", "--no-colocate", "--", "/tmp/plain"},
+			},
+			{
+				name: "FileAnnotateArgs_plain_relative_path",
+				got:  jj.FileAnnotateArgs("abc123", filepath.Join("sub", "hello.txt"), jj.AnnotateTemplate(jj.Version{})),
+				want: []string{"file", "annotate", "-r", "abc123", "-T", jj.AnnotateTemplate(jj.Version{}), "--", "sub/hello.txt"},
+			},
+			{
+				name: "FileAnnotateArgs_leading_dash_safe_after_doubledash",
+				got:  jj.FileAnnotateArgs("@", "-dash.txt", "tpl"),
+				want: []string{"file", "annotate", "-r", "@", "-T", "tpl", "--", "-dash.txt"},
 			},
 		}
 		for _, tc := range tests {

@@ -119,3 +119,30 @@ func (s *Service) LoadEvolog(commitID string, limit int, cb func([]jj.EvologEntr
 	}()
 	return cancel
 }
+
+// LoadAnnotate asynchronously runs `jj file annotate -r <commitID> -T <AnnotateTemplate> -- <path>`
+// respecting --at-op and passes decoded AnnotationLine slices to cb.
+func (s *Service) LoadAnnotate(commitID, path string, cb func([]jj.AnnotationLine, error)) context.CancelFunc {
+	if s.closed.Load() || s.runner == nil || strings.TrimSpace(commitID) == "" || strings.TrimSpace(path) == "" {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	args := s.applyAtOp(jj.FileAnnotateArgs(commitID, path, jj.AnnotateTemplate(s.Version())))
+	go func() {
+		res, err := s.runner.Read(ctx, args...)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			if cb != nil {
+				cb(nil, err)
+			}
+			return
+		}
+		lines, err := jj.ParseAnnotate(res.Stdout)
+		if cb != nil {
+			cb(lines, err)
+		}
+	}()
+	return cancel
+}

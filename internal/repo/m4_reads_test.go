@@ -171,3 +171,53 @@ func TestM4Reads_LoadEvologUsesAtOp(t *testing.T) {
 		t.Fatalf("expected --at-op=op1 on LoadEvolog call, got %+v", calls)
 	}
 }
+
+func TestM4Reads_LoadAnnotateUsesAtOp(t *testing.T) {
+	fr := &fakejj.Runner{}
+	var (
+		mu    sync.Mutex
+		calls [][]string
+	)
+	fr.QueueRead(jj.Result{Stdout: []byte(`{"commit_id":"c2","change_id":"ch1","change_short":{"prefix":"c","rest":"h1"},"author":{"name":"Alice","email":"a@x.io","timestamp":"2026-12-09T10:00:00Z"},"line_number":1,"original_line_number":1,"first_line_in_hunk":true,"hunk_index":0,"content":"hello\n"}` + "\n")}, nil)
+
+	wrapped := &readRecordingRunner{Runner: fr, record: func(args []string) {
+		mu.Lock()
+		calls = append(calls, slices.Clone(args))
+		mu.Unlock()
+	}}
+
+	svc := repo.NewService(repo.ServiceOptions{
+		Layout: jj.WorkspaceLayout{WorkspaceRoot: t.TempDir()},
+		Runner: wrapped,
+	})
+	defer svc.Close()
+
+	svc.SetAtOp("op7")
+
+	ch := make(chan []jj.AnnotationLine, 1)
+	errCh := make(chan error, 1)
+	_ = svc.LoadAnnotate("c2", "sub/hello.txt", func(lines []jj.AnnotationLine, err error) {
+		if err != nil {
+			errCh <- err
+			return
+		}
+		ch <- lines
+	})
+
+	select {
+	case err := <-errCh:
+		t.Fatalf("LoadAnnotate failed: %v", err)
+	case got := <-ch:
+		if len(got) != 1 || got[0].CommitID != "c2" || got[0].Content != "hello" {
+			t.Fatalf("unexpected annotate lines: %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("LoadAnnotate timed out")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 1 || !slices.Contains(calls[0], "--at-op=op7") || !slices.Contains(calls[0], "sub/hello.txt") {
+		t.Fatalf("expected --at-op=op7 and sub/hello.txt on LoadAnnotate call, got %+v", calls)
+	}
+}

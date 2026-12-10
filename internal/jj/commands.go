@@ -1,6 +1,7 @@
 package jj
 
 import (
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -629,5 +630,19 @@ func GitInitArgs(dest string, colocate bool) []string {
 	if d := strings.TrimSpace(dest); d != "" {
 		args = append(args, "--", d)
 	}
+	return args
+}
+
+// FileAnnotateArgs builds read-only `jj file annotate [-r <rev>] [-T <template>] -- <path>` arguments.
+// Path is passed as a plain repo-relative slash path (never FilesetRootFile), resolved against Repo CWD.
+func FileAnnotateArgs(rev, path, template string) []string {
+	args := []string{"file", "annotate"}
+	if r := strings.TrimSpace(rev); r != "" {
+		args = append(args, "-r", r)
+	}
+	if template != "" {
+		args = append(args, "-T", template)
+	}
+	args = append(args, "--", filepath.ToSlash(path))
 	return args
 }

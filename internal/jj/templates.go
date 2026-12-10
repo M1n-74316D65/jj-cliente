@@ -117,6 +117,23 @@ func EvologTemplate(v Version) string {
 		`"}\n"`
 }
 
+// AnnotateTemplate returns the `jj file annotate -T` NDJSON template emitting
+// commit, change, author, hunk boundary metadata, and line content.
+func AnnotateTemplate(v Version) string {
+	_ = v
+	return `json({` +
+		`"commit_id" => commit.commit_id(),` +
+		`"change_id" => commit.change_id(),` +
+		`"change_short" => commit.change_id().shortest(8),` +
+		`"author" => commit.author(),` +
+		`"line_number" => line_number,` +
+		`"original_line_number" => original_line_number,` +
+		`"first_line_in_hunk" => first_line_in_hunk,` +
+		`"hunk_index" => hunk_index,` +
+		`"content" => stringify(content)` +
+		`}) ++ "\n"`
+}
+
 func commitRefJSONExpr(refVar string) string {
 	return `json(` + refVar + `).remove_suffix("}") ++ ` +
 		`",\"conflict\":" ++ json(` + refVar + `.conflict()) ++ ` +

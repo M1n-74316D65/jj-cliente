@@ -26,6 +26,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/annotate"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/askpass"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/bookmarks"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/cmdlog"
@@ -111,6 +112,7 @@ type Model struct {
 	OpLogState      *oplog.State
 	DiffState       *diffview.State
 	EvologState     *evolog.State
+	AnnotateState   *annotate.State
 	HunkPicker      *hunkpicker.State
 	MsgEditor       *msgeditor.State
 	MergeEditor     *mergeeditor.State
@@ -129,9 +131,11 @@ type Model struct {
 	opLogSeq         uint64
 	opDetailSeq      uint64
 	evologSeq        uint64
+	annotateSeq      uint64
 	cancelOpList     context.CancelFunc
 	cancelOpDetail   context.CancelFunc
 	cancelEvolog     context.CancelFunc
+	cancelAnnotate   context.CancelFunc
 	rebasePreviewSeq atomic.Uint64
 
 	immEditDialogOpen   *ui.Signal[bool]
@@ -251,6 +255,16 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 	m.Toasts = toast.NewState(toast.DefaultAutoHide, m.dispatch)
 	m.EvologState = evolog.NewState(m.DiffLayout)
 	m.EvologState.OnCopyCommitID = m.copyText
+	m.AnnotateState = annotate.NewState()
+	m.AnnotateState.OnSelectCommit = func(cid string) {
+		if m.LeftTab != nil {
+			m.LeftTab.Set(0)
+		}
+		m.selectCommitByPrefix(cid)
+	}
+	m.AnnotateState.OnSelectFile = func(path string) {
+		m.SelectedFile.Set(path)
+	}
 	m.DescribeState = describe.NewState()
 	m.DescribeState.OnDescribe = func(commitID, text string) {
 		m.DescribeRevision(commitID, text)
@@ -582,8 +596,20 @@ func (m *Model) View() {
 	})
 
 	ui.Watch(m.RightTab.Get, func(tab, prev int) {
-		if tab == 1 && tab != prev {
+		if tab == prev {
+			return
+		}
+		switch tab {
+		case 1:
 			m.refreshEvolog(m.SelectedCommitID.Peek())
+		case 2:
+			m.refreshAnnotate()
+		}
+	})
+
+	ui.Watch(m.SelectedFile.Get, func(path, prev string) {
+		if path != prev && m.RightTab != nil && m.RightTab.Peek() == 2 {
+			m.refreshAnnotate()
 		}
 	})
 
@@ -809,11 +835,13 @@ func (m *Model) View() {
 				details.View(m.Revision, m.LoadingRev, m.RevError, m.copyText, func(targetID string) {
 					m.SelectedCommitID.Set(targetID)
 				}, m.DescribeState, m.OpenDivergence)
-				ui.Tabs(m.RightTab, "Changes", "Evolog")
+				ui.Tabs(m.RightTab, "Changes", "Evolog", "Annotate")
 				ui.TabPanels(m.RightTab, func() {
 					diffview.View(m.DiffState)
 				}, func() {
 					evolog.View(m.EvologState)
+				}, func() {
+					annotate.View(m.AnnotateState)
 				}).Style(s.Grow(1), s.Width(s.Fill))
 			})
 		}).Limits(ui.SplitLimits{
@@ -2747,6 +2775,9 @@ func (m *Model) Close() {
 	if m.cancelEvolog != nil {
 		m.cancelEvolog()
 	}
+	if m.cancelAnnotate != nil {
+		m.cancelAnnotate()
+	}
 	if m.cancel != nil {
 		m.cancel()
 	}
@@ -2888,8 +2919,16 @@ func (m *Model) loadRevision(commitID string) {
 				m.SelectedFile.Set("")
 			}
 			m.RevisionVersion.Update(func(v int) int { return v + 1 })
-			if m.RightTab != nil && m.RightTab.Peek() == 1 {
-				m.refreshEvolog(b.Details.CommitID)
+			if m.AnnotateState != nil {
+				m.AnnotateState.Files.Set(b.Files)
+			}
+			if m.RightTab != nil {
+				switch m.RightTab.Peek() {
+				case 1:
+					m.refreshEvolog(b.Details.CommitID)
+				case 2:
+					m.refreshAnnotate()
+				}
 			}
 		})
 	})
@@ -2921,6 +2960,75 @@ func (m *Model) refreshEvolog(commitID string) {
 				return
 			}
 			m.EvologState.SetResult(commitID, entries, err)
+		})
+	})
+}
+
+func (m *Model) refreshAnnotate() {
+	if m.svc == nil || m.AnnotateState == nil {
+		return
+	}
+	if m.cancelAnnotate != nil {
+		m.cancelAnnotate()
+		m.cancelAnnotate = nil
+	}
+	m.annotateSeq++
+	seq := m.annotateSeq
+
+	b := m.Revision.Peek()
+	if b == nil {
+		m.AnnotateState.SetResult("", "", nil, nil)
+		return
+	}
+	cid := strings.TrimSpace(b.Details.CommitID)
+	if cid == "" {
+		cid = strings.TrimSpace(m.SelectedCommitID.Peek())
+	}
+	path := strings.TrimSpace(m.SelectedFile.Peek())
+	if path == "" && len(b.Files) > 0 {
+		path = b.Files[0].DisplayPath()
+	}
+	m.AnnotateState.Files.Set(b.Files)
+	if cid == "" || path == "" {
+		m.AnnotateState.SetResult(cid, "", nil, nil)
+		return
+	}
+
+	for _, f := range b.Files {
+		if f.DisplayPath() == path {
+			if f.Meta.FileType == "symlink" || f.Kind == repo.DiffKindSymlink {
+				m.AnnotateState.SetDisabled(cid, path, "Annotate is disabled for symbolic links.")
+				return
+			}
+			if f.Kind == repo.DiffKindBinary {
+				m.AnnotateState.SetDisabled(cid, path, "Annotate is disabled for binary files.")
+				return
+			}
+			if f.Meta.Status == "removed" {
+				m.AnnotateState.SetDisabled(cid, path, "Annotate is disabled for removed files.")
+				return
+			}
+			break
+		}
+	}
+
+	m.AnnotateState.DisabledReason.Set("")
+	m.AnnotateState.CommitID.Set(cid)
+	m.AnnotateState.FilePath.Set(path)
+	m.AnnotateState.Loading.Set(true)
+	m.AnnotateState.ErrMsg.Set("")
+	m.cancelAnnotate = m.svc.LoadAnnotate(cid, path, func(lines []jj.AnnotationLine, err error) {
+		m.dispatch(func() {
+			if m.annotateSeq != seq || m.AnnotateState == nil {
+				return
+			}
+			if cur := m.SelectedCommitID.Peek(); cur != "" && cur != cid {
+				return
+			}
+			if curPath := m.SelectedFile.Peek(); curPath != "" && curPath != path {
+				return
+			}
+			m.AnnotateState.SetResult(cid, path, lines, err)
 		})
 	})
 }
