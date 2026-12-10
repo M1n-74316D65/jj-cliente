@@ -602,3 +602,32 @@ func EvologArgs(rev string, limit int, template string) []string {
 	}
 	return args
 }
+
+// GitCloneArgs builds `jj git clone (--colocate | --no-colocate) -- <url> [<dest>]` arguments.
+func GitCloneArgs(url, dest string, colocate bool) []string {
+	args := []string{"git", "clone"}
+	if colocate {
+		args = append(args, "--colocate")
+	} else {
+		args = append(args, "--no-colocate")
+	}
+	args = append(args, "--", strings.TrimSpace(url))
+	if d := strings.TrimSpace(dest); d != "" {
+		args = append(args, d)
+	}
+	return args
+}
+
+// GitInitArgs builds `jj git init (--colocate | --no-colocate) [-- <dest>]` arguments.
+func GitInitArgs(dest string, colocate bool) []string {
+	args := []string{"git", "init"}
+	if colocate {
+		args = append(args, "--colocate")
+	} else {
+		args = append(args, "--no-colocate")
+	}
+	if d := strings.TrimSpace(dest); d != "" {
+		args = append(args, "--", d)
+	}
+	return args
+}

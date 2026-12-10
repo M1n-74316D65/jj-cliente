@@ -333,6 +333,26 @@ func TestCommandBuilders(t *testing.T) {
 				got:  jj.EvologArgs("abc123", 100, jj.EvologTemplate(jj.Version{})),
 				want: []string{"evolog", "--no-graph", "-r", "abc123", "-n", "100", "-T", jj.EvologTemplate(jj.Version{})},
 			},
+			{
+				name: "GitCloneArgs_colocate",
+				got:  jj.GitCloneArgs("https://example.com/repo.git", "/tmp/dest", true),
+				want: []string{"git", "clone", "--colocate", "--", "https://example.com/repo.git", "/tmp/dest"},
+			},
+			{
+				name: "GitCloneArgs_no_colocate_default_dest",
+				got:  jj.GitCloneArgs("/tmp/bare.git", "", false),
+				want: []string{"git", "clone", "--no-colocate", "--", "/tmp/bare.git"},
+			},
+			{
+				name: "GitInitArgs_colocate",
+				got:  jj.GitInitArgs("/tmp/existing-git", true),
+				want: []string{"git", "init", "--colocate", "--", "/tmp/existing-git"},
+			},
+			{
+				name: "GitInitArgs_no_colocate",
+				got:  jj.GitInitArgs("/tmp/plain", false),
+				want: []string{"git", "init", "--no-colocate", "--", "/tmp/plain"},
+			},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {

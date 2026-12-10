@@ -19,7 +19,13 @@ import (
 )
 
 func newStartViewModel(cfg guiLaunchConfig, recents []string, picker app.FolderPicker) *start.Model {
-	return start.NewModel(cfg.JJStatus, cfg.JJOK, recents, picker)
+	m := start.NewModel(cfg.JJStatus, cfg.JJOK, recents, picker)
+	m.JJBin = cfg.JJBin
+	m.GitBin = cfg.GitBin
+	if cfg.UserPATH != "" {
+		m.ExtraEnv = []string{"PATH=" + cfg.UserPATH}
+	}
+	return m
 }
 
 type mygoHost struct {
@@ -71,6 +77,7 @@ func (h *mygoHost) OpenStartScreen(mgr *app.WindowManager) app.WindowHandle {
 	h.mu.Unlock()
 
 	win.OnClosed(func() {
+		m.Close()
 		h.clearStartModel(m)
 		mgr.OnStartClosed()
 	})
