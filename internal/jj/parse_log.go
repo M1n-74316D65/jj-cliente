@@ -169,22 +169,38 @@ func (r LogRow) Key() string {
 // `jj log -T ListTemplate(...)`, attaching non-commit continuation lines to the
 // preceding row's Below slice.
 func ParseLog(out []byte) ([]LogRow, error) {
-	lines := splitLines(out)
-	var rows []LogRow
-	for i, rawLine := range lines {
+	if len(out) == 0 {
+		return nil, nil
+	}
+	est := bytes.Count(out, []byte("\n")) + 1
+	rows := make([]LogRow, 0, est)
+	rest := out
+	lineNum := 0
+	for len(rest) > 0 {
+		nl := bytes.IndexByte(rest, '\n')
+		var rawLine []byte
+		if nl >= 0 {
+			rawLine = rest[:nl]
+			rest = rest[nl+1:]
+		} else {
+			rawLine = rest
+			rest = nil
+		}
+		rawLine = bytes.TrimSuffix(rawLine, []byte("\r"))
+		lineNum++
+
 		if len(bytes.TrimSpace(rawLine)) == 0 {
 			continue
 		}
 		if bytes.IndexByte(rawLine, 0x1f) >= 0 || bytes.HasPrefix(bytes.TrimSpace(rawLine), []byte("{")) {
-			row, err := ParseLogLine(rawLine)
-			if err != nil {
-				return nil, fmt.Errorf("jj: parse log line %d: %w", i+1, err)
+			rows = append(rows, LogRow{})
+			if err := ParseLogLineInto(rawLine, &rows[len(rows)-1]); err != nil {
+				return nil, fmt.Errorf("jj: parse log line %d: %w", lineNum, err)
 			}
-			rows = append(rows, *row)
 			continue
 		}
 		if len(rows) == 0 {
-			return nil, fmt.Errorf("jj: parse log line %d: unexpected line before first commit: %q", i+1, string(rawLine))
+			return nil, fmt.Errorf("jj: parse log line %d: unexpected line before first commit: %q", lineNum, string(rawLine))
 		}
 		rows[len(rows)-1].Below = append(rows[len(rows)-1].Below, string(rawLine))
 	}
@@ -194,9 +210,22 @@ func ParseLog(out []byte) ([]LogRow, error) {
 // ParseLogLine parses a single `\x1f`-delimited graphed commit line or a pure
 // `--no-graph` JSON object line into a LogRow.
 func ParseLogLine(line []byte) (*LogRow, error) {
+	var row LogRow
+	if err := ParseLogLineInto(line, &row); err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+// ParseLogLineInto decodes a single `\x1f`-delimited graphed commit line or pure
+// JSON object line directly into dst without intermediate *LogRow heap allocation.
+func ParseLogLineInto(line []byte, dst *LogRow) error {
+	if dst == nil {
+		return errors.New("jj: nil LogRow destination")
+	}
 	trimmed := trimLineEnding(line)
 	if len(bytes.TrimSpace(trimmed)) == 0 {
-		return nil, errors.New("jj: empty log line")
+		return errors.New("jj: empty log line")
 	}
 
 	var graph string
@@ -207,22 +236,19 @@ func ParseLogLine(line []byte) (*LogRow, error) {
 	} else {
 		clean := bytes.TrimSpace(trimmed)
 		if len(clean) == 0 || clean[0] != '{' {
-			return nil, fmt.Errorf("jj: log line missing \\x1f delimiter or JSON object: %q", string(trimmed))
+			return fmt.Errorf("jj: log line missing \\x1f delimiter or JSON object: %q", string(trimmed))
 		}
 		payload = clean
 	}
 
-	var node CommitNode
-	if err := json.Unmarshal(payload, &node); err != nil {
-		return nil, fmt.Errorf("jj: decode log JSON: %w", err)
+	*dst = LogRow{Graph: graph}
+	if err := json.Unmarshal(payload, &dst.CommitNode); err != nil {
+		return fmt.Errorf("jj: decode log JSON: %w", err)
 	}
-	if node.CommitID == "" {
-		return nil, errors.New("jj: decoded log commit missing commit_id")
+	if dst.CommitID == "" {
+		return errors.New("jj: decoded log commit missing commit_id")
 	}
-	return &LogRow{
-		Graph:      graph,
-		CommitNode: node,
-	}, nil
+	return nil
 }
 
 func splitLines(out []byte) [][]byte {

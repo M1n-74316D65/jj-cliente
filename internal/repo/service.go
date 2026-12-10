@@ -292,6 +292,8 @@ func (s *Service) StreamLog(
 		defer cancel()
 
 		var rows []jj.LogRow
+		parser := graph.NewIncrementalParser()
+		committedRows := 0
 		lastFlush := time.Now()
 		flushedCount := 0
 
@@ -299,14 +301,31 @@ func (s *Service) StreamLog(
 			if onBatch == nil || s.logGen.Load() != gen {
 				return
 			}
-			snapshot := make([]jj.LogRow, len(rows))
-			for i, r := range rows {
-				if len(r.Below) > 0 {
-					r.Below = append([]string(nil), r.Below...)
-				}
-				snapshot[i] = r
+			for committedRows < len(rows)-1 {
+				parser.CommitRow(rows[committedRows])
+				committedRows++
 			}
-			layout := graph.Parse(snapshot)
+			snapshot := make([]jj.LogRow, len(rows))
+			copy(snapshot, rows)
+			var pending *jj.LogRow
+			if len(snapshot) > 0 {
+				last := &snapshot[len(snapshot)-1]
+				if len(last.Below) > 0 && !final {
+					last.Below = append([]string(nil), last.Below...)
+				}
+				pending = last
+			}
+			var layout graph.Layout
+			if final {
+				if pending != nil && committedRows < len(snapshot) {
+					layout = parser.Finish(pending)
+					committedRows = len(snapshot)
+				} else {
+					layout = parser.Finish(nil)
+				}
+			} else {
+				layout = parser.SnapshotWithPending(pending)
+			}
 			flushedCount = len(snapshot)
 			lastFlush = time.Now()
 			onBatch(gen, snapshot, layout, final, err)
@@ -324,11 +343,15 @@ func (s *Service) StreamLog(
 				return nil
 			}
 			if bytes.IndexByte(rawLine, 0x1f) >= 0 || bytes.HasPrefix(bytes.TrimSpace(rawLine), []byte("{")) {
-				row, parseErr := jj.ParseLogLine(rawLine)
-				if parseErr != nil {
+				for committedRows < len(rows) {
+					parser.CommitRow(rows[committedRows])
+					committedRows++
+				}
+				rows = append(rows, jj.LogRow{})
+				if parseErr := jj.ParseLogLineInto(rawLine, &rows[len(rows)-1]); parseErr != nil {
+					rows = rows[:len(rows)-1]
 					return parseErr
 				}
-				rows = append(rows, *row)
 			} else if len(rows) > 0 {
 				rows[len(rows)-1].Below = append(rows[len(rows)-1].Below, string(rawLine))
 			} else {

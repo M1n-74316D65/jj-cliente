@@ -373,3 +373,37 @@ func TestParse_RealJJCurvedTopologyParity(t *testing.T) {
 		})
 	}
 }
+
+func TestIncrementalParser_ParityWithBatchParse(t *testing.T) {
+	rows := []jj.LogRow{
+		{Graph: "@ │ ", CommitNode: jj.CommitNode{CommitID: "c1", WC: true}},
+		{Graph: "○ │ ", Below: []string{"├─╮ "}, CommitNode: jj.CommitNode{CommitID: "c2"}},
+		{Graph: "│ ○ ", Below: []string{"├─╯ "}, CommitNode: jj.CommitNode{CommitID: "c3"}},
+		{Graph: "○ │ ", Below: []string{"~ │   (elided revisions)", "│ ~  "}, CommitNode: jj.CommitNode{CommitID: "c4"}},
+		{Graph: "◆   ", Below: []string{""}, CommitNode: jj.CommitNode{CommitID: jj.RootCommitID, Root: true, Immutable: true}},
+		{Graph: "○   ", CommitNode: jj.CommitNode{CommitID: "c5"}},
+		{Graph: "", CommitNode: jj.CommitNode{CommitID: "c6"}},
+	}
+
+	if gotEmpty := graph.NewIncrementalParser().Finish(nil); len(gotEmpty.Rows) != 0 || gotEmpty.MaxLanes != 0 {
+		t.Fatalf("expected empty Finish(nil), got %+v", gotEmpty)
+	}
+
+	// Stream through rows flushing intermediate snapshots with both pending and partial Below states.
+	p := graph.NewIncrementalParser()
+	for i := 0; i < len(rows); i++ {
+		snap := p.SnapshotWithPending(&rows[i])
+		wantPrefix := graph.Parse(rows[:i+1])
+		if !reflect.DeepEqual(snap, wantPrefix) {
+			t.Fatalf("snapshot mismatch at row %d:\ngot:  %#v\nwant: %#v", i, snap, wantPrefix)
+		}
+		if i < len(rows)-1 {
+			p.CommitRow(rows[i])
+		}
+	}
+	final := p.Finish(&rows[len(rows)-1])
+	wantAll := graph.Parse(rows)
+	if !reflect.DeepEqual(final, wantAll) {
+		t.Fatalf("final Finish layout mismatch:\ngot:  %#v\nwant: %#v", final, wantAll)
+	}
+}

@@ -3,6 +3,7 @@
 package graph
 
 import (
+	"math/bits"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -58,6 +59,63 @@ type Layout struct {
 
 const elidedSuffixText = "(elided revisions)"
 
+// IncrementalParser computes RowLayout topology row-by-row during log streaming
+// so batch flushes do not re-parse previously completed rows.
+type IncrementalParser struct {
+	committed []RowLayout
+	prevOut   []int
+	maxLanes  int
+}
+
+// NewIncrementalParser returns an initialized IncrementalParser.
+func NewIncrementalParser() *IncrementalParser {
+	return &IncrementalParser{}
+}
+
+// CommitRow finalizes row and appends its layout to the committed rows.
+func (p *IncrementalParser) CommitRow(row jj.LogRow) {
+	rl, nextOut := parseRow(len(p.committed), row, p.prevOut)
+	p.committed = append(p.committed, rl)
+	p.prevOut = nextOut
+	if rl.Lanes > p.maxLanes {
+		p.maxLanes = rl.Lanes
+	}
+}
+
+// SnapshotWithPending returns a Layout containing all committed rows plus an
+// uncommitted trailing row if pending is non-nil.
+func (p *IncrementalParser) SnapshotWithPending(pending *jj.LogRow) Layout {
+	n := len(p.committed)
+	if pending != nil {
+		n++
+	}
+	rows := make([]RowLayout, n)
+	copy(rows, p.committed)
+	maxLanes := p.maxLanes
+	if pending != nil {
+		rl, _ := parseRow(len(p.committed), *pending, p.prevOut)
+		rows[len(p.committed)] = rl
+		if rl.Lanes > maxLanes {
+			maxLanes = rl.Lanes
+		}
+	}
+	return Layout{
+		Rows:     rows,
+		MaxLanes: maxLanes,
+	}
+}
+
+// Finish commits an optional final pending row and returns the complete Layout.
+func (p *IncrementalParser) Finish(pending *jj.LogRow) Layout {
+	if pending != nil {
+		p.CommitRow(*pending)
+	}
+	return Layout{
+		Rows:     p.committed,
+		MaxLanes: p.maxLanes,
+	}
+}
+
 // Parse converts parsed jj log rows into structured lane/edge topology.
 // It strictly preserves Jujutsu's rendered elisions (~) and merge/fork rails
 // rather than recomputing topology from direct parents alone.
@@ -71,76 +129,93 @@ func Parse(rows []jj.LogRow) Layout {
 
 	var prevOutgoing []int
 	for i, row := range rows {
-		rl := RowLayout{
-			NodeLane: 0,
-			NodeKind: classifyNode(row.CommitNode),
-			RawGraph: row.Graph,
-			RawBelow: append([]string(nil), row.Below...),
-		}
-
-		if strings.TrimSpace(row.Graph) == "" {
-			if i > 0 && len(prevOutgoing) > 0 {
-				rl.TopLanes = append([]int(nil), prevOutgoing...)
-			}
-			out.Rows[i] = rl
-			prevOutgoing = nil
-			continue
-		}
-
-		nodeLane, rowActive, maxLaneOnCommit := parseCommitPrefix(row.Graph)
-		rl.NodeLane = nodeLane
-		if i > 0 && len(prevOutgoing) > 0 {
-			rl.TopLanes = append([]int(nil), prevOutgoing...)
-		}
-
-		curActive := mergeSortedUnique(rl.TopLanes, rowActive)
-		if maxLaneOnCommit+1 > rl.Lanes {
-			rl.Lanes = maxLaneOnCommit + 1
-		}
-
-		if len(row.Below) == 0 {
-			// Implicit vertical continuation into the next commit row unless root() terminates its lane.
-			var step []Edge
-			nextActive := make([]int, 0, len(curActive))
-			for _, lane := range curActive {
-				if row.IsRoot() && lane == rl.NodeLane {
-					continue
-				}
-				step = append(step, Edge{FromLane: lane, ToLane: lane, Kind: EdgeSolid})
-				nextActive = append(nextActive, lane)
-			}
-			if len(step) > 0 {
-				rl.Steps = [][]Edge{step}
-			}
-			curActive = nextActive
-		} else {
-			steps, nextActive, stepMaxLane := parseBelowSteps(row.Below, curActive)
-			rl.Steps = steps
-			if stepMaxLane+1 > rl.Lanes {
-				rl.Lanes = stepMaxLane + 1
-			}
-			curActive = nextActive
-		}
-
-		for _, l := range rl.TopLanes {
-			if l+1 > rl.Lanes {
-				rl.Lanes = l + 1
-			}
-		}
-		for _, l := range curActive {
-			if l+1 > rl.Lanes {
-				rl.Lanes = l + 1
-			}
-		}
-
+		rl, nextOut := parseRow(i, row, prevOutgoing)
 		if rl.Lanes > out.MaxLanes {
 			out.MaxLanes = rl.Lanes
 		}
 		out.Rows[i] = rl
-		prevOutgoing = curActive
+		prevOutgoing = nextOut
+	}
+	return out
+}
+
+func parseRow(idx int, row jj.LogRow, prevOutgoing []int) (RowLayout, []int) {
+	rl := RowLayout{
+		NodeLane: 0,
+		NodeKind: classifyNode(row.CommitNode),
+		RawGraph: row.Graph,
+	}
+	if len(row.Below) > 0 {
+		rl.RawBelow = append([]string(nil), row.Below...)
 	}
 
-	return out
+	if idx > 0 && len(prevOutgoing) > 0 {
+		rl.TopLanes = prevOutgoing
+	}
+
+	if strings.TrimSpace(row.Graph) == "" {
+		return rl, nil
+	}
+
+	var rowActiveBuf [64]int
+	nodeLane, rowActive, maxLaneOnCommit := parseCommitPrefix(row.Graph, rowActiveBuf[:0])
+	rl.NodeLane = nodeLane
+
+	var curBuf [64]int
+	curActive := mergeSortedUniqueInto(curBuf[:0], rl.TopLanes, rowActive)
+	if maxLaneOnCommit+1 > rl.Lanes {
+		rl.Lanes = maxLaneOnCommit + 1
+	}
+
+	var nextOutgoing []int
+	if len(row.Below) == 0 {
+		// Implicit vertical continuation into the next commit row unless root() terminates its lane.
+		if len(curActive) > 0 {
+			isRoot := row.IsRoot()
+			step := make([]Edge, 0, len(curActive))
+			sameAsTop := len(curActive) == len(rl.TopLanes)
+			for i, lane := range curActive {
+				if isRoot && lane == rl.NodeLane {
+					sameAsTop = false
+					continue
+				}
+				step = append(step, Edge{FromLane: lane, ToLane: lane, Kind: EdgeSolid})
+				if sameAsTop && rl.TopLanes[i] != lane {
+					sameAsTop = false
+				}
+			}
+			if len(step) > 0 {
+				rl.Steps = [][]Edge{step}
+				if sameAsTop && len(step) == len(rl.TopLanes) {
+					nextOutgoing = rl.TopLanes
+				} else {
+					nextOutgoing = make([]int, len(step))
+					for i, e := range step {
+						nextOutgoing[i] = e.ToLane
+					}
+				}
+			}
+		}
+	} else {
+		var stepMaxLane int
+		rl.Steps, nextOutgoing, stepMaxLane = parseBelowSteps(row.Below, curActive)
+		if stepMaxLane+1 > rl.Lanes {
+			rl.Lanes = stepMaxLane + 1
+		}
+	}
+
+	if len(rl.TopLanes) > 0 {
+		if last := rl.TopLanes[len(rl.TopLanes)-1]; last+1 > rl.Lanes {
+			rl.Lanes = last + 1
+		}
+	}
+	if len(nextOutgoing) > 0 {
+		if last := nextOutgoing[len(nextOutgoing)-1]; last+1 > rl.Lanes {
+			rl.Lanes = last + 1
+		}
+	}
+
+	return rl, nextOutgoing
 }
 
 func classifyNode(n jj.CommitNode) NodeKind {
@@ -162,9 +237,23 @@ func classifyNode(n jj.CommitNode) NodeKind {
 	}
 }
 
-func parseCommitPrefix(prefix string) (nodeLane int, active []int, maxLane int) {
-	runes := []rune(prefix)
+func decodeRunes(s string, stack *[64]rune) []rune {
+	if len(s) <= len(stack) || utf8.RuneCountInString(s) <= len(stack) {
+		i := 0
+		for _, r := range s {
+			stack[i] = r
+			i++
+		}
+		return stack[:i]
+	}
+	return []rune(s)
+}
+
+func parseCommitPrefix(prefix string, dst []int) (nodeLane int, active []int, maxLane int) {
+	var runeStack [64]rune
+	runes := decodeRunes(prefix, &runeStack)
 	foundNode := false
+	active = dst[:0]
 	for col := 0; col < len(runes); col += 2 {
 		lane := col / 2
 		r := runes[col]
@@ -185,24 +274,32 @@ func parseCommitPrefix(prefix string) (nodeLane int, active []int, maxLane int) 
 			active = append(active, lane)
 		}
 	}
-	active = dedupeSortedInts(active)
 	return nodeLane, active, maxLane
 }
 
 func parseBelowSteps(below []string, active []int) (steps [][]Edge, outgoing []int, maxLane int) {
-	curActive := append([]int(nil), active...)
+	var bufA [64]int
+	var bufB [64]int
+	curActive := append(bufA[:0], active...)
 	steps = make([][]Edge, 0, len(below))
+	var runeStack [64]rune
 
-	for _, rawLine := range below {
+	for stepIdx, rawLine := range below {
 		cleaned, hasElidedNote := stripElidedNote(rawLine)
 		if strings.TrimSpace(cleaned) == "" {
 			// Disconnected root separator line ("" between separate components).
-			curActive = nil
+			curActive = curActive[:0]
 			continue
 		}
 
-		runes := []rune(cleaned)
-		stepEdges, nextActive, lineMax := parseConnectorLine(runes, hasElidedNote, curActive)
+		runes := decodeRunes(cleaned, &runeStack)
+		var nextDst []int
+		if stepIdx%2 == 0 {
+			nextDst = bufB[:0]
+		} else {
+			nextDst = bufA[:0]
+		}
+		stepEdges, nextActive, lineMax := parseConnectorLine(runes, hasElidedNote, curActive, nextDst)
 		if lineMax > maxLane {
 			maxLane = lineMax
 		}
@@ -211,25 +308,69 @@ func parseBelowSteps(below []string, active []int) (steps [][]Edge, outgoing []i
 		}
 		curActive = nextActive
 	}
-	return steps, curActive, maxLane
+	if len(curActive) > 0 {
+		outgoing = append([]int(nil), curActive...)
+	}
+	return steps, outgoing, maxLane
 }
 
 func stripElidedNote(line string) (string, bool) {
 	if idx := strings.Index(line, elidedSuffixText); idx >= 0 {
 		prefix := line[:idx]
-		// Ensure we don't drop runes past the suffix if anything follows, though jj puts it at EOL.
 		return strings.TrimRight(prefix, " "), true
 	}
 	return line, false
 }
 
-func parseConnectorLine(runes []rune, hasElidedNote bool, prevActive []int) (edges []Edge, nextActive []int, maxLane int) {
-	prevSet := make(map[int]bool, len(prevActive))
+type laneSet struct {
+	mask uint64
+	big  []int
+}
+
+func (s *laneSet) add(l int) {
+	if uint(l) < 64 {
+		s.mask |= uint64(1) << uint(l)
+		return
+	}
+	if !slices.Contains(s.big, l) {
+		s.big = append(s.big, l)
+	}
+}
+
+func (s *laneSet) has(l int) bool {
+	if uint(l) < 64 {
+		return (s.mask & (uint64(1) << uint(l))) != 0
+	}
+	return slices.Contains(s.big, l)
+}
+
+func (s *laneSet) sortedInto(dst []int) []int {
+	if s.mask == 0 && len(s.big) == 0 {
+		return nil
+	}
+	out := dst[:0]
+	m := s.mask
+	for m != 0 {
+		tz := bits.TrailingZeros64(m)
+		out = append(out, tz)
+		m &= m - 1
+	}
+	if len(s.big) > 0 {
+		slices.Sort(s.big)
+		out = append(out, s.big...)
+	}
+	return out
+}
+
+func parseConnectorLine(runes []rune, hasElidedNote bool, prevActive []int, nextDst []int) (edges []Edge, nextActive []int, maxLane int) {
+	var prevSet laneSet
 	for _, l := range prevActive {
-		prevSet[l] = true
+		prevSet.add(l)
 	}
 
-	nextSet := make(map[int]bool)
+	var nextSet laneSet
+	var edgeBuf [16]Edge
+	edges = edgeBuf[:0]
 	emit := func(from, to int, kind EdgeKind) {
 		edges = append(edges, Edge{FromLane: from, ToLane: to, Kind: kind})
 		if from > maxLane {
@@ -239,7 +380,7 @@ func parseConnectorLine(runes []rune, hasElidedNote bool, prevActive []int) (edg
 			maxLane = to
 		}
 		if kind != EdgeElidedStub {
-			nextSet[to] = true
+			nextSet.add(to)
 		}
 	}
 
@@ -260,13 +401,15 @@ func parseConnectorLine(runes []rune, hasElidedNote bool, prevActive []int) (edg
 	}
 
 	// Pass 2: trace connected horizontal components across columns.
+	var upBuf [16]int
+	var downBuf [16]int
 	for col := 0; col < len(runes); col += 2 {
 		if !startsHorizontalComponent(runes, col) {
 			continue
 		}
 
-		var upLanes []int
-		var downLanes []int
+		upLanes := upBuf[:0]
+		downLanes := downBuf[:0]
 		endCol := col
 		for c := col; c < len(runes); c++ {
 			endCol = c
@@ -282,7 +425,7 @@ func parseConnectorLine(runes []rune, hasElidedNote bool, prevActive []int) (edg
 					if connectsDown(r) {
 						downLanes = append(downLanes, lane)
 					}
-					if prevSet[lane] && !connectsUp(r) && connectsDown(r) {
+					if prevSet.has(lane) && !connectsUp(r) && connectsDown(r) {
 						emit(lane, lane, EdgeSolid)
 					}
 				}
@@ -292,8 +435,8 @@ func parseConnectorLine(runes []rune, hasElidedNote bool, prevActive []int) (edg
 			}
 		}
 
-		upLanes = dedupeSortedInts(upLanes)
-		downLanes = dedupeSortedInts(downLanes)
+		upLanes = dedupeSortedIntsInPlace(upLanes)
+		downLanes = dedupeSortedIntsInPlace(downLanes)
 		for _, u := range upLanes {
 			for _, d := range downLanes {
 				emit(u, d, EdgeSolid)
@@ -306,13 +449,15 @@ func parseConnectorLine(runes []rune, hasElidedNote bool, prevActive []int) (edg
 		col = endCol
 	}
 
-	// Deduplicate and sort edges deterministically.
-	edges = dedupeSortedEdges(edges)
-	for l := range nextSet {
-		nextActive = append(nextActive, l)
+	// Deduplicate and sort edges deterministically, returning a tightly sized slice.
+	edges = dedupeSortedEdgesInPlace(edges)
+	var outEdges []Edge
+	if len(edges) > 0 {
+		outEdges = make([]Edge, len(edges))
+		copy(outEdges, edges)
 	}
-	slices.Sort(nextActive)
-	return edges, nextActive, maxLane
+	nextActive = nextSet.sortedInto(nextDst)
+	return outEdges, nextActive, maxLane
 }
 
 func startsHorizontalComponent(runes []rune, col int) bool {
@@ -396,30 +541,52 @@ func connectsDown(r rune) bool {
 	}
 }
 
-func mergeSortedUnique(a, b []int) []int {
-	out := make([]int, 0, len(a)+len(b))
-	out = append(out, a...)
-	out = append(out, b...)
-	return dedupeSortedInts(out)
-}
-
-func dedupeSortedInts(in []int) []int {
-	if len(in) == 0 {
-		return nil
-	}
-	slices.Sort(in)
-	out := make([]int, 0, len(in))
-	for _, v := range in {
-		if len(out) == 0 || out[len(out)-1] != v {
-			out = append(out, v)
+func mergeSortedUniqueInto(dst, a, b []int) []int {
+	out := dst[:0]
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		va, vb := a[i], b[j]
+		if va < vb {
+			out = append(out, va)
+			i++
+		} else if vb < va {
+			out = append(out, vb)
+			j++
+		} else {
+			out = append(out, va)
+			i++
+			j++
 		}
 	}
+	out = append(out, a[i:]...)
+	out = append(out, b[j:]...)
 	return out
 }
 
-func dedupeSortedEdges(in []Edge) []Edge {
+func dedupeSortedIntsInPlace(in []int) []int {
 	if len(in) == 0 {
 		return nil
+	}
+	if len(in) == 1 {
+		return in
+	}
+	slices.Sort(in)
+	k := 1
+	for i := 1; i < len(in); i++ {
+		if in[i] != in[k-1] {
+			in[k] = in[i]
+			k++
+		}
+	}
+	return in[:k]
+}
+
+func dedupeSortedEdgesInPlace(in []Edge) []Edge {
+	if len(in) == 0 {
+		return nil
+	}
+	if len(in) == 1 {
+		return in
 	}
 	slices.SortFunc(in, func(a, b Edge) int {
 		if a.FromLane != b.FromLane {
@@ -442,15 +609,12 @@ func dedupeSortedEdges(in []Edge) []Edge {
 		}
 		return 0
 	})
-	out := make([]Edge, 0, len(in))
-	for _, e := range in {
-		if len(out) == 0 || out[len(out)-1] != e {
-			out = append(out, e)
+	k := 1
+	for i := 1; i < len(in); i++ {
+		if in[i] != in[k-1] {
+			in[k] = in[i]
+			k++
 		}
 	}
-	return out
+	return in[:k]
 }
-
-// RuneCount is a small helper kept package-local if callers want rune width checks;
-// export not needed outside graph unless used by callers.
-var _ = utf8.RuneCountInString
