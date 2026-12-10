@@ -62,9 +62,14 @@ func (s *Service) askpassBinary() string {
 		name += ".exe"
 	}
 	if tool := s.toolBinary(); tool != "" {
-		candidate := filepath.Join(filepath.Dir(tool), name)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate
+		toolDir := filepath.Dir(tool)
+		for _, candidate := range []string{
+			filepath.Join(toolDir, name),
+			filepath.Join(toolDir, "..", "Resources", name),
+		} {
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+				return candidate
+			}
 		}
 	}
 	if found, err := exec.LookPath("jj-cliente-askpass"); err == nil {

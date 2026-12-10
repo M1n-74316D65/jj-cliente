@@ -3,11 +3,29 @@
   "slug": "jj-cliente",
   "identifier": "io.github.m1n74316d65.jjcliente",
   "version": "0.1.0",
+  "copyright": "Copyright © 2026 jj-cliente contributors",
+  "publisher": "jj-cliente contributors",
   "license": "Apache-2.0",
   "main": "./cmd/jj-cliente",
   "out": "build",
   "i18n": {
     "dir": "locales",
     "source": "en"
+  },
+  "linux": {
+    "maintainer": "jj-cliente contributors <maintainers@m1n74316d65.invalid>",
+    "comment": "Desktop client for Jujutsu (jj)",
+    "categories": ["Development", "RevisionControl"],
+    "webview": false,
+    "command": "jj-cliente",
+    "formats": ["deb", "rpm", "pkgbuild"]
+  },
+  "macos": {
+    "minimumSystemVersion": "12.0",
+    "dmgTitle": "jj-cliente"
+  },
+  "windows": {
+    "displayName": "jj-cliente",
+    "installDirName": "jj-cliente"
   }
 }

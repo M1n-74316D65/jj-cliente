@@ -4,3 +4,7 @@ build/
 crash.log
 .worktrees/
 .superpowers/
+resources/darwin-*/
+resources/linux-*/
+resources/windows-*/
+locales/catalog_gen.go

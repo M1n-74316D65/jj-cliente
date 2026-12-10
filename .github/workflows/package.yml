@@ -1,0 +1,305 @@
+name: Package
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional version override (defaults to version in mygo.json)
+        type: string
+        required: false
+        default: ''
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package-macos:
+    name: Package macOS (universal)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go 1.27.3
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.3'
+
+      - name: Resolve version and verify per-arch binary size < 20 MiB
+        shell: bash
+        env:
+          VERSION_OVERRIDE: ${{ inputs.version }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          raw_ver="$VERSION_OVERRIDE"
+          if [ -z "$raw_ver" ] && [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            raw_ver="$GITHUB_REF_NAME"
+          fi
+          if [ -z "$raw_ver" ]; then
+            raw_ver="$(jq -r '.version' mygo.json)"
+          fi
+          ver="${raw_ver#v}"
+          echo "PKG_VERSION=$ver" >> "$GITHUB_ENV"
+
+          for arch in arm64 amd64; do
+            mkdir -p "resources/darwin-${arch}"
+            CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath -ldflags '-s -w' \
+              -o "resources/darwin-${arch}/jj-cliente-askpass" ./cmd/jj-cliente-askpass
+
+            CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath -tags mygo_noinspector -ldflags '-s -w' \
+              -o "/tmp/jj-cliente-darwin-${arch}" ./cmd/jj-cliente
+            sz="$(wc -c < "/tmp/jj-cliente-darwin-${arch}" | tr -d '[:space:]')"
+            echo "darwin/${arch} jj-cliente size: ${sz} bytes"
+            if [ "$sz" -ge 20971520 ]; then
+              echo "::error::darwin/${arch} binary size ${sz} exceeds 20971520 byte budget"
+              exit 1
+            fi
+          done
+
+      - name: Build unsigned universal macOS .app and .dmg
+        if: ${{ secrets.APPLE_ID == '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go tool mygo build -platform darwin/universal -max-size 40 -skip-notarize -sign - -version "$PKG_VERSION" .
+
+      - name: Sign & notarize universal macOS .app and .dmg (optional)
+        if: ${{ secrets.APPLE_ID != '' }}
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go tool mygo build -platform darwin/universal -max-size 40 -version "$PKG_VERSION" .
+
+      - name: Collect macOS artifacts and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="build/darwin-universal"
+          rel="${RUNNER_TEMP}/release-macos-universal"
+          mkdir -p "$rel"
+
+          app_path="${stage}/jj-cliente.app"
+          if [ ! -d "$app_path" ]; then
+            echo "::error::Missing ${app_path}"
+            ls -la "$stage"
+            exit 1
+          fi
+          tar -C "$stage" -czf "${rel}/jj-cliente-${PKG_VERSION}-darwin-universal.app.tar.gz" jj-cliente.app
+
+          dmg_file="$(find "$stage" -maxdepth 1 -type f -name '*.dmg' | head -n 1 || true)"
+          if [ -z "$dmg_file" ]; then
+            echo "::error::Missing .dmg in ${stage}"
+            ls -la "$stage"
+            exit 1
+          fi
+          cp -f "$dmg_file" "${rel}/$(basename "$dmg_file")"
+
+          (
+            cd "$rel"
+            shasum -a 256 jj-cliente-* > SHA256SUMS.txt
+          )
+          ls -lh "$rel"
+          cat "${rel}/SHA256SUMS.txt"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: jj-cliente-macos-universal
+          path: ${{ runner.temp }}/release-macos-universal
+          retention-days: 30
+          if-no-files-found: error
+
+  package-windows:
+    name: Package Windows (${{ matrix.arch }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go 1.27.3
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.3'
+
+      - name: Build Windows binary & NSIS installer (${{ matrix.arch }})
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+          TARGET_ARCH: ${{ matrix.arch }}
+          VERSION_OVERRIDE: ${{ inputs.version }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $arch = $env:TARGET_ARCH
+          $mygoCfg = Get-Content -Raw 'mygo.json' | ConvertFrom-Json
+          $rawVer = $env:VERSION_OVERRIDE
+          if ([string]::IsNullOrWhiteSpace($rawVer) -and $env:GITHUB_REF_TYPE -eq 'tag') {
+            $rawVer = $env:GITHUB_REF_NAME
+          }
+          $ver = if ([string]::IsNullOrWhiteSpace($rawVer)) {
+            $mygoCfg.version
+          } else {
+            $rawVer.Trim().TrimStart('v')
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "PKG_VERSION=$ver"
+
+          $resDir = Join-Path 'resources' "windows-$arch"
+          New-Item -ItemType Directory -Force -Path $resDir | Out-Null
+          $env:GOOS = 'windows'
+          $env:GOARCH = $arch
+          go build -trimpath -ldflags '-s -w' -o (Join-Path $resDir 'jj-cliente-askpass.exe') ./cmd/jj-cliente-askpass
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item Env:GOOS, Env:GOARCH -ErrorAction SilentlyContinue
+
+          & go tool mygo build -platform "windows/$arch" -max-size 20 -version "$ver" .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Sign Windows binaries (optional)
+        if: ${{ secrets.WINDOWS_CERT != '' }}
+        shell: pwsh
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          WINDOWS_CERT: ${{ secrets.WINDOWS_CERT }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "Windows code signing hook configured for windows/$($env:TARGET_ARCH)"
+
+      - name: Collect Windows artifacts and checksums
+        shell: pwsh
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $arch = $env:TARGET_ARCH
+          $ver = $env:PKG_VERSION
+          $stageDir = Join-Path 'build' "windows-$arch"
+          $exePath = Join-Path $stageDir 'jj-cliente.exe'
+          $askpassPath = Join-Path $stageDir 'jj-cliente-askpass.exe'
+          if (-not (Test-Path $exePath)) { throw "Missing $exePath" }
+          if (-not (Test-Path $askpassPath)) { throw "Missing $askpassPath" }
+
+          $relDir = Join-Path $env:RUNNER_TEMP "release-windows-$arch"
+          $zipStage = Join-Path $env:RUNNER_TEMP "zip-stage-windows-$arch"
+          New-Item -ItemType Directory -Force -Path $relDir, $zipStage | Out-Null
+
+          Copy-Item -Force -Path $exePath, $askpassPath, 'LICENSE', 'README.md' -Destination $zipStage
+          $zipPath = Join-Path $relDir "jj-cliente-$ver-windows-$arch.zip"
+          Compress-Archive -Force -Path (Join-Path $zipStage '*') -DestinationPath $zipPath
+
+          $installer = Get-ChildItem -Path $stageDir -Filter 'jj-cliente-setup-*.exe' -File | Select-Object -First 1
+          if (-not $installer) {
+            throw "Expected NSIS installer jj-cliente-setup-*.exe in $stageDir"
+          }
+          Copy-Item -Force -Path $installer.FullName -Destination (Join-Path $relDir $installer.Name)
+
+          $hashLines = @()
+          foreach ($f in Get-ChildItem -Path $relDir -File | Sort-Object Name) {
+            $h = (Get-FileHash -Algorithm SHA256 -Path $f.FullName).Hash.ToLowerInvariant()
+            $hashLines += "$h  $($f.Name)"
+          }
+          Set-Content -Path (Join-Path $relDir 'SHA256SUMS.txt') -Value ($hashLines -join "`n") -Encoding utf8NoBOM
+          Get-ChildItem -Path $relDir | Format-Table Name, Length -AutoSize
+          Get-Content (Join-Path $relDir 'SHA256SUMS.txt')
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: jj-cliente-windows-${{ matrix.arch }}
+          path: ${{ runner.temp }}/release-windows-${{ matrix.arch }}
+          retention-days: 30
+          if-no-files-found: error
+
+  package-linux:
+    name: Package Linux (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go 1.27.3
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.3'
+
+      - name: Build Linux tar.gz, .deb, .rpm, and PKGBUILD (${{ matrix.arch }})
+        shell: bash
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          VERSION_OVERRIDE: ${{ inputs.version }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          arch="$TARGET_ARCH"
+          raw_ver="$VERSION_OVERRIDE"
+          if [ -z "$raw_ver" ] && [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            raw_ver="$GITHUB_REF_NAME"
+          fi
+          if [ -z "$raw_ver" ]; then
+            raw_ver="$(jq -r '.version' mygo.json)"
+          fi
+          ver="${raw_ver#v}"
+
+          res_dir="resources/linux-${arch}"
+          mkdir -p "$res_dir"
+          CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags '-s -w' \
+            -o "${res_dir}/jj-cliente-askpass" ./cmd/jj-cliente-askpass
+
+          CGO_ENABLED=0 go tool mygo build -platform "linux/${arch}" -max-size 20 -version "$ver" .
+
+          stage="build/linux-${arch}"
+          rel="${RUNNER_TEMP}/release-linux-${arch}"
+          mkdir -p "$rel"
+
+          for pat in "*.tar.gz" "*.deb" "*.rpm" "PKGBUILD"; do
+            matched=0
+            for f in "${stage}"/${pat}; do
+              if [ -f "$f" ]; then
+                cp -f "$f" "${rel}/$(basename "$f")"
+                matched=1
+              fi
+            done
+            if [ "$matched" -eq 0 ]; then
+              echo "::error::Expected pattern ${pat} in ${stage}"
+              ls -la "$stage"
+              exit 1
+            fi
+          done
+
+          (
+            cd "$rel"
+            sha256sum * > SHA256SUMS.txt
+          )
+          ls -lh "$rel"
+          cat "${rel}/SHA256SUMS.txt"
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: jj-cliente-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/release-linux-${{ matrix.arch }}
+          retention-days: 30
+          if-no-files-found: error

@@ -207,9 +207,14 @@ func (m *Model) resolveAskpassBin() string {
 		name += ".exe"
 	}
 	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
-		cand := filepath.Join(filepath.Dir(exe), name)
-		if info, stErr := os.Stat(cand); stErr == nil && !info.IsDir() {
-			return cand
+		exeDir := filepath.Dir(exe)
+		for _, cand := range []string{
+			filepath.Join(exeDir, name),
+			filepath.Join(exeDir, "..", "Resources", name),
+		} {
+			if info, stErr := os.Stat(cand); stErr == nil && !info.IsDir() {
+				return cand
+			}
 		}
 	}
 	if found, err := exec.LookPath("jj-cliente-askpass"); err == nil {
