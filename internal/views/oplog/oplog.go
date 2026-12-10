@@ -195,7 +195,7 @@ func Drawer(st *State) {
 				s.Overflow(s.Scroll),
 				s.BorderWidth(0, 1, 0, 0),
 				s.BorderColor(s.Palette.Border),
-				s.Padding(6, 8),
+				s.Padding(6, 18, 6, 8),
 				s.Gap(4),
 			).Children(func() {
 				ui.Dynamic(func() {
@@ -254,14 +254,14 @@ func Drawer(st *State) {
 						).Children(func() {
 							ui.Column().
 								Label("Inspect op "+shortID).
-								Style(s.Grow(1), s.Width(s.Fill), s.Gap(1)).
+								Style(s.Grow(1), s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.Gap(1)).
 								OnClick(func() {
 									if st.OnSelectOp != nil {
 										st.OnSelectOp(op)
 									}
 								}).
 								Children(func() {
-									ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+									ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.Gap(6), s.Align(s.Center)).Children(func() {
 										idStyle := theme.MonoSmall
 										if op.IsSnapshot {
 											ui.Text(shortID).Style(idStyle, theme.Muted)
@@ -278,10 +278,10 @@ func Drawer(st *State) {
 											ui.Text(rel).Style(theme.MutedSmall)
 										}
 										if actor != "" {
-											ui.Text(actor).Style(theme.MutedSmall, s.Grow(1), s.Width(s.Fill), s.Ellipsis("…"))
+											ui.Text(actor).Style(theme.MutedSmall, s.Grow(1), s.Width(s.Fill), s.MinWidth(0), s.Ellipsis("…"))
 										}
 									})
-									descEl := ui.Text(desc).Style(s.FontSize(12), s.Ellipsis("…"))
+									descEl := ui.Text(desc).Style(s.FontSize(12), s.MinWidth(0), s.Ellipsis("…"))
 									if op.IsSnapshot {
 										descEl.Style(theme.MutedSmall)
 									}
@@ -289,7 +289,7 @@ func Drawer(st *State) {
 
 							ui.Button("Compare").
 								Label("Compare op "+shortID).
-								Style(s.Padding(2, 6), s.FontSize(11)).
+								Style(s.Padding(2, 6), s.FontSize(11), s.NoShrink(true)).
 								Disabled(selID == "" || selID == op.ID).
 								OnClick(func() {
 									if st.OnCompareDiff != nil && selID != "" && selID != op.ID {

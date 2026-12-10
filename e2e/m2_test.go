@@ -1081,11 +1081,11 @@ func TestE2E_M2_FullWorkflowAndReviewFocus(t *testing.T) {
 		}
 		waitWrite("bookmark create", "bookmark", 1)
 
-		m.SelectedCommitID.Set(newC1)
-		tt.Frame()
 		waitUIE2E(t, tt, "Move topic visible", func() bool {
 			return tt.HasExactText("Move topic")
 		})
+		m.SelectedCommitID.Set(newC1)
+		tt.Frame()
 		if err := tt.Click("Move topic"); err != nil {
 			t.Fatalf("Click Move topic: %v", err)
 		}

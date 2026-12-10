@@ -719,14 +719,13 @@ func TestE2E_M4_OpLogAtOpRestoreRevertAndUndo(t *testing.T) {
 		if r, ok := tt.Find("Close Op Log"); ok {
 			listPt = ui.Point{X: 160, Y: r.Y + r.H + 60}
 		}
-		for range 12 {
-			tt.Scroll(listPt, 0, 80)
-			if err := tt.Click(label); err == nil {
-				return
-			}
+		// Reset scroll to the top, then step gradually down so rows are never overshot.
+		tt.Scroll(listPt, 0, -2000)
+		if err := tt.Click(label); err == nil {
+			return
 		}
-		for range 16 {
-			tt.Scroll(listPt, 0, -80)
+		for range 30 {
+			tt.Scroll(listPt, 0, 40)
 			if err := tt.Click(label); err == nil {
 				return
 			}
@@ -840,5 +839,93 @@ func TestE2E_M4_OpLogAtOpRestoreRevertAndUndo(t *testing.T) {
 
 	if u := tt.Untracked(); len(u) != 0 {
 		t.Fatalf("unexpected untracked elements in E2E OpLog flow: %v", u)
+	}
+}
+
+func TestE2E_M4_EvologTabInterDiffs(t *testing.T) {
+	jjBin, gitBin := requireJJAndGit(t)
+	tmpRoot := shortTempDir(t)
+	_, _, _ = setupIsolatedJJEnv(t, tmpRoot)
+
+	repoDir := filepath.Join(tmpRoot, "repo")
+	initColocatedJJ(t, jjBin, repoDir)
+
+	mustWriteFile(t, filepath.Join(repoDir, "evo.txt"), "evo-v1\n")
+	runRawJJ(t, jjBin, repoDir, "describe", "-m", "evo v1")
+	mustWriteFile(t, filepath.Join(repoDir, "evo.txt"), "evo-v2-marker\n")
+	runRawJJ(t, jjBin, repoDir, "describe", "-m", "evo v2")
+
+	layout, err := jj.ResolveWorkspace(repoDir)
+	if err != nil {
+		t.Fatalf("ResolveWorkspace: %v", err)
+	}
+	ver, err := jj.CheckBinaryVersion(t.Context(), jjBin)
+	if err != nil {
+		t.Fatalf("CheckBinaryVersion: %v", err)
+	}
+	runner := &jj.ExecRunner{
+		Bin:    jjBin,
+		Repo:   layout.WorkspaceRoot,
+		GitBin: gitBin,
+	}
+	svc := repo.NewService(repo.ServiceOptions{
+		Layout:  layout,
+		Version: ver,
+		Runner:  runner,
+	})
+	prefs := app.NewAppPrefs(app.NewMemoryPrefsStore())
+	m := workspace.NewModel(svc, prefs, nil)
+	t.Cleanup(func() {
+		m.Close()
+		svc.Close()
+	})
+	tt := ui.NewTester(m.View, 1280, 900)
+	t.Cleanup(tt.Close)
+
+	waitLogReady(t, tt, m)
+
+	if err := tt.Click("Evolog"); err != nil {
+		t.Fatalf("Click Evolog tab: %v", err)
+	}
+	waitUIE2E(t, tt, "Evolog entries loaded with inter-diff", func() bool {
+		return m.RightTab.Peek() == 1 &&
+			!m.EvologState.Loading.Peek() &&
+			len(m.EvologState.Entries.Peek()) >= 2 &&
+			tt.HasText("inter-diff")
+	})
+
+	// Pick the evolution entry that carries the evo-v2-marker inter-diff.
+	var diffCommit string
+	for _, e := range m.EvologState.Entries.Peek() {
+		if strings.Contains(e.InterDiff, "evo-v2-marker") {
+			diffCommit = e.Commit.CommitID
+			break
+		}
+	}
+	if diffCommit == "" {
+		t.Fatalf("expected an evolog entry with evo-v2-marker in InterDiff, entries=%+v", m.EvologState.Entries.Peek())
+	}
+	shortC := diffCommit
+	if len(shortC) > 8 {
+		shortC = shortC[:8]
+	}
+	if err := tt.Click("Evolog version " + shortC); err != nil {
+		t.Fatalf("Click Evolog version %s: %v", shortC, err)
+	}
+	waitUIE2E(t, tt, "Evolog inter-diff editor renders hunk", func() bool {
+		info, ok := tt.AccessNamed("New text")
+		return tt.HasText("Version "+shortC) && ok && strings.Contains(info.Value, "evo-v2-marker")
+	})
+
+	// Switch back to Changes tab cleanly.
+	if err := tt.Click("Changes"); err != nil {
+		t.Fatalf("Click Changes tab: %v", err)
+	}
+	waitUIE2E(t, tt, "Changes tab active again", func() bool {
+		return m.RightTab.Peek() == 0 && tt.HasText("evo.txt")
+	})
+
+	if u := tt.Untracked(); len(u) != 0 {
+		t.Fatalf("unexpected untracked elements in E2E Evolog flow: %v", u)
 	}
 }

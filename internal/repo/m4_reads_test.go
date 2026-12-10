@@ -121,3 +121,53 @@ func TestM4Reads_ListOpsShowDiffDoNotInjectAtOp(t *testing.T) {
 		}
 	}
 }
+
+func TestM4Reads_LoadEvologUsesAtOp(t *testing.T) {
+	fr := &fakejj.Runner{}
+	var (
+		mu    sync.Mutex
+		calls [][]string
+	)
+	fr.QueueRead(jj.Result{Stdout: []byte(`{"commit":{"commit_id":"c2","parents":["p1"],"change_id":"ch1","description":"v2","author":{"name":"A","email":"a@x.io","timestamp":"2026-12-09T10:00:00Z"},"committer":{"name":"A","email":"a@x.io","timestamp":"2026-12-09T10:00:00Z"}},"operation":null,"predecessors":["c1"],"inter_diff":"diff --git a/x.txt b/x.txt\n"}` + "\n")}, nil)
+
+	wrapped := &readRecordingRunner{Runner: fr, record: func(args []string) {
+		mu.Lock()
+		calls = append(calls, slices.Clone(args))
+		mu.Unlock()
+	}}
+
+	svc := repo.NewService(repo.ServiceOptions{
+		Layout: jj.WorkspaceLayout{WorkspaceRoot: t.TempDir()},
+		Runner: wrapped,
+	})
+	defer svc.Close()
+
+	svc.SetAtOp("op1")
+
+	ch := make(chan []jj.EvologEntry, 1)
+	errCh := make(chan error, 1)
+	_ = svc.LoadEvolog("c2", 50, func(entries []jj.EvologEntry, err error) {
+		if err != nil {
+			errCh <- err
+			return
+		}
+		ch <- entries
+	})
+
+	select {
+	case err := <-errCh:
+		t.Fatalf("LoadEvolog failed: %v", err)
+	case got := <-ch:
+		if len(got) != 1 || got[0].Commit.CommitID != "c2" || got[0].Operation != nil {
+			t.Fatalf("unexpected evolog entries: %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("LoadEvolog timed out")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 1 || !slices.Contains(calls[0], "--at-op=op1") {
+		t.Fatalf("expected --at-op=op1 on LoadEvolog call, got %+v", calls)
+	}
+}

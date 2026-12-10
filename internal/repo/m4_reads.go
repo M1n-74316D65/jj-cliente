@@ -89,3 +89,33 @@ func (s *Service) OpDiff(fromOp, toOp string, patch bool, cb func(string, error)
 	}()
 	return cancel
 }
+
+// LoadEvolog asynchronously loads the evolution history of commitID via
+// `jj evolog --no-graph -r <commitID> -T <EvologTemplate>` respecting --at-op.
+func (s *Service) LoadEvolog(commitID string, limit int, cb func([]jj.EvologEntry, error)) context.CancelFunc {
+	if s.closed.Load() || s.runner == nil || strings.TrimSpace(commitID) == "" {
+		return func() {}
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	args := s.applyAtOp(jj.EvologArgs(commitID, limit, jj.EvologTemplate(s.Version())))
+	go func() {
+		res, err := s.runner.Read(ctx, args...)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			if cb != nil {
+				cb(nil, err)
+			}
+			return
+		}
+		entries, err := jj.ParseEvolog(res.Stdout)
+		if cb != nil {
+			cb(entries, err)
+		}
+	}()
+	return cancel
+}

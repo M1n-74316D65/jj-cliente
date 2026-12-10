@@ -587,3 +587,18 @@ func OpRestoreArgs(opID string) []string {
 func OpRevertArgs(opID string) []string {
 	return []string{"op", "revert", strings.TrimSpace(opID)}
 }
+
+// EvologArgs builds read-only `jj evolog --no-graph [-r <rev>] [-n <limit>] [-T <template>]` arguments.
+func EvologArgs(rev string, limit int, template string) []string {
+	args := []string{"evolog", "--no-graph"}
+	if r := strings.TrimSpace(rev); r != "" {
+		args = append(args, "-r", r)
+	}
+	if limit > 0 {
+		args = append(args, "-n", strconv.Itoa(limit))
+	}
+	if template != "" {
+		args = append(args, "-T", template)
+	}
+	return args
+}

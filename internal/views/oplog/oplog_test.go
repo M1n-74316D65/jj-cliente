@@ -1,6 +1,7 @@
 package oplog_test
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -173,6 +174,49 @@ func TestOpLog_FormatAndDrawerCallbacks(t *testing.T) {
 		t.Fatal("expected OnClose")
 	}
 
+	if u := tt.Untracked(); len(u) != 0 {
+		t.Fatalf("untracked elements in oplog drawer: %v", u)
+	}
+}
+
+func TestOpLog_LongHostnameAndScrollbarCompareClickable(t *testing.T) {
+	ref := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
+	st := oplog.NewState()
+	st.NowFunc = func() time.Time { return ref }
+
+	var ops []jj.OpEntry
+	for i := range 10 {
+		id := fmt.Sprintf("%02d0000000000abcdef", i+1)
+		entry := jj.OpEntry{
+			ID:            id,
+			Description:   fmt.Sprintf("very long operation description for row %d that should truncate gracefully instead of shrinking compare", i+1),
+			Username:      "runner",
+			Hostname:      "Mac-1733787725000-very-long-hostname.local",
+			WorkspaceName: "default",
+		}
+		entry.Time.End = "2026-12-09T14:55:00Z"
+		ops = append(ops, entry)
+	}
+	st.Ops.Set(ops)
+	st.SelectedOpID.Set(ops[9].ID)
+
+	var comparedFrom string
+	st.OnCompareDiff = func(fromOp, _ string, _ bool) {
+		comparedFrom = fromOp
+	}
+
+	tt := ui.NewTester(func() { oplog.Drawer(st) }, 1180, 420)
+	t.Cleanup(tt.Close)
+
+	// Scroll to top and click Compare on an upper entry even with long hostname & active scrollbar.
+	listPt := ui.Point{X: 160, Y: 120}
+	tt.Scroll(listPt, 0, -2000)
+	if err := tt.Click("Compare op " + oplog.ShortOpID(ops[1].ID)); err != nil {
+		t.Fatalf("Click Compare on long-hostname row: %v", err)
+	}
+	if comparedFrom != ops[1].ID {
+		t.Fatalf("comparedFrom = %q, want %q", comparedFrom, ops[1].ID)
+	}
 	if u := tt.Untracked(); len(u) != 0 {
 		t.Fatalf("untracked elements in oplog drawer: %v", u)
 	}

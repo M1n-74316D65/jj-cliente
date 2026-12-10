@@ -328,6 +328,11 @@ func TestCommandBuilders(t *testing.T) {
 				got:  jj.OpRevertArgs("op2"),
 				want: []string{"op", "revert", "op2"},
 			},
+			{
+				name: "EvologArgs",
+				got:  jj.EvologArgs("abc123", 100, jj.EvologTemplate(jj.Version{})),
+				want: []string{"evolog", "--no-graph", "-r", "abc123", "-n", "100", "-T", jj.EvologTemplate(jj.Version{})},
+			},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -214,6 +215,109 @@ func TestWorkspace_OpLogAtOpReadOnlyEnforcement(t *testing.T) {
 		return tt.HasText("head commit")
 	})
 
+	if u := tt.Untracked(); len(u) != 0 {
+		t.Fatalf("unexpected untracked elements: %v", u)
+	}
+}
+
+func TestWorkspace_PartialStreamPreservesSelectedCommit(t *testing.T) {
+	c1 := strings.Repeat("1", 40)
+	c2 := strings.Repeat("2", 40)
+
+	n1 := jj.CommitNode{
+		CommitID:    c1,
+		CommitShort: jj.Shortest{Prefix: "11", Rest: "111111"},
+		ChangeID:    "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+		ChangeShort: jj.Shortest{Prefix: "qq", Rest: "qqqqqq"},
+		WC:          true,
+		Subject:     "head wc commit",
+	}
+	n2 := jj.CommitNode{
+		CommitID:    c2,
+		CommitShort: jj.Shortest{Prefix: "22", Rest: "222222"},
+		ChangeID:    "pppppppppppppppppppppppppppppppp",
+		ChangeShort: jj.Shortest{Prefix: "pp", Rest: "pppppp"},
+		Subject:     "target parent commit",
+	}
+
+	releaseFinal := make(chan struct{})
+	firstPartialSent := make(chan struct{})
+	var streamNum atomic.Int32
+
+	runner := &fakejj.Runner{
+		OnRead: func(_ context.Context, args ...string) (jj.Result, error) {
+			if hasArg(args, "op") && hasArg(args, "log") {
+				return jj.Result{Stdout: []byte("op1")}, nil
+			}
+			if hasArg(args, "bookmark") {
+				return jj.Result{}, nil
+			}
+			tpl := argAfter(args, "-T")
+			if strings.Contains(tpl, `\"description\":`) {
+				node := n1
+				if argAfter(args, "-r") == c2 {
+					node = n2
+				}
+				return jj.Result{Stdout: []byte(encodeDetailsLine(nodeToDetails(node, node.Subject)))}, nil
+			}
+			return jj.Result{}, nil
+		},
+		OnStream: func(_ context.Context, fn jj.StreamFunc, _ ...string) (jj.Result, error) {
+			num := streamNum.Add(1)
+			if num >= 2 {
+				time.Sleep(35 * time.Millisecond)
+			}
+			_ = fn([]byte(encodeLogLine("@ ", n1)))
+			if num >= 2 {
+				select {
+				case <-firstPartialSent:
+				default:
+					close(firstPartialSent)
+				}
+				<-releaseFinal
+			}
+			_ = fn([]byte(encodeLogLine("o ", n2)))
+			return jj.Result{}, nil
+		},
+	}
+
+	svc, m := newTestWorkspaceService(t, jj.WorkspaceLayout{WorkspaceRoot: t.TempDir()}, runner)
+	t.Cleanup(func() {
+		select {
+		case <-releaseFinal:
+		default:
+			close(releaseFinal)
+		}
+	})
+	_ = svc
+	tt := ui.NewTester(m.View, 1180, 760)
+	t.Cleanup(tt.Close)
+
+	waitUI(t, tt, "initial log loaded", func() bool {
+		return !m.LoadingLog.Peek() && len(m.RawRows.Peek()) == 2
+	})
+
+	m.SelectedCommitID.Set(c2)
+	tt.Frame()
+
+	// Trigger a second log stream whose non-final partial batch only contains n1 (not c2).
+	m.Refresh()
+	<-firstPartialSent
+	waitUI(t, tt, "partial batch applied without clobbering c2", func() bool {
+		return len(m.RawRows.Peek()) == 1
+	})
+	if got := m.SelectedCommitID.Peek(); got != c2 {
+		close(releaseFinal)
+		t.Fatalf("partial streaming batch clobbered SelectedCommitID = %q, want %q", got, c2)
+	}
+
+	close(releaseFinal)
+	waitUI(t, tt, "final stream batch keeps c2 selected", func() bool {
+		return !m.LoadingLog.Peek() && len(m.RawRows.Peek()) == 2
+	})
+	if got := m.SelectedCommitID.Peek(); got != c2 {
+		t.Fatalf("final batch SelectedCommitID = %q, want %q", got, c2)
+	}
 	if u := tt.Untracked(); len(u) != 0 {
 		t.Fatalf("unexpected untracked elements: %v", u)
 	}

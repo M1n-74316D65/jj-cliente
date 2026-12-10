@@ -414,21 +414,15 @@ func TestTemplates_LiveAgainstJJ048(t *testing.T) {
 	// 6. EvologTemplate (on both jj-rewritten commit and imported git commit with operation:null)
 	evoT := jj.EvologTemplate(ver)
 	evoRich := mustRead("evolog", "--no-graph", "-r", richCommit, "-T", evoT)
-	evoRichLines := nonEmptyLines(evoRich.Stdout)
-	if len(evoRichLines) < 2 {
-		t.Fatalf("expected >= 2 evolog entries for richCommit, got %d\n%s", len(evoRichLines), evoRich.Stdout)
+	evoEntries, err := jj.ParseEvolog(evoRich.Stdout)
+	if err != nil {
+		t.Fatalf("ParseEvolog(evoRich) failed: %v\nstdout:\n%s", err, evoRich.Stdout)
+	}
+	if len(evoEntries) < 2 {
+		t.Fatalf("expected >= 2 evolog entries for richCommit, got %d\n%s", len(evoEntries), evoRich.Stdout)
 	}
 	var sawInterDiff bool
-	for _, line := range evoRichLines {
-		var entry struct {
-			Commit       json.RawMessage `json:"commit"`
-			Operation    json.RawMessage `json:"operation"`
-			Predecessors []string        `json:"predecessors"`
-			InterDiff    string          `json:"inter_diff"`
-		}
-		if err := json.Unmarshal(line, &entry); err != nil {
-			t.Fatalf("EvologTemplate invalid JSON line %q: %v", string(line), err)
-		}
+	for _, entry := range evoEntries {
 		if strings.Contains(entry.InterDiff, "extra.txt") {
 			sawInterDiff = true
 		}
@@ -438,34 +432,19 @@ func TestTemplates_LiveAgainstJJ048(t *testing.T) {
 	}
 
 	evoImported := mustRead("evolog", "--no-graph", "-r", `description(substring:"imported from git")`, "-T", evoT)
-	evoImportedLines := nonEmptyLines(evoImported.Stdout)
-	if len(evoImportedLines) != 1 {
-		t.Fatalf("expected 1 evolog entry for imported git commit, got %d\n%s", len(evoImportedLines), evoImported.Stdout)
+	impEntries, err := jj.ParseEvolog(evoImported.Stdout)
+	if err != nil {
+		t.Fatalf("ParseEvolog(evoImported) failed: %v\n%s", err, evoImported.Stdout)
 	}
-	var impEntry struct {
-		Operation *jj.OpEntry `json:"operation"`
-		InterDiff string      `json:"inter_diff"`
+	if len(impEntries) != 1 {
+		t.Fatalf("expected 1 evolog entry for imported git commit, got %d\n%s", len(impEntries), evoImported.Stdout)
 	}
-	if err := json.Unmarshal(evoImportedLines[0], &impEntry); err != nil {
-		t.Fatalf("EvologTemplate imported git commit invalid JSON: %v\n%s", err, evoImportedLines[0])
+	if impEntries[0].Operation != nil {
+		t.Fatalf("expected nil operation on imported git commit, got %+v", impEntries[0].Operation)
 	}
-	if impEntry.Operation != nil {
-		t.Fatalf("expected nil operation on imported git commit, got %+v", impEntry.Operation)
+	if !strings.Contains(impEntries[0].InterDiff, "seed.txt") {
+		t.Fatalf("expected inter_diff for imported git commit to include seed.txt, got %q", impEntries[0].InterDiff)
 	}
-	if !strings.Contains(impEntry.InterDiff, "seed.txt") {
-		t.Fatalf("expected inter_diff for imported git commit to include seed.txt, got %q", impEntry.InterDiff)
-	}
-}
-
-func nonEmptyLines(b []byte) [][]byte {
-	var out [][]byte
-	for _, line := range bytes.Split(b, []byte("\n")) {
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) > 0 {
-			out = append(out, trimmed)
-		}
-	}
-	return out
 }
 
 func TestTemplates_DeletedLocalTrackedBookmarkAheadCountNil(t *testing.T) {

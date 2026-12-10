@@ -33,6 +33,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/views/details"
 	diffview "github.com/M1n-74316D65/jj-cliente/internal/views/diff"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/divergence"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/evolog"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/hunkpicker"
 	logview "github.com/M1n-74316D65/jj-cliente/internal/views/log"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/mergeeditor"
@@ -99,6 +100,7 @@ type Model struct {
 	Palette *command.State
 
 	LeftTab         *ui.Signal[int]
+	RightTab        *ui.Signal[int]
 	LogState        *logview.State
 	BookmarksState  *bookmarks.State
 	DescribeState   *describe.State
@@ -108,6 +110,7 @@ type Model struct {
 	AskpassState    *askpass.State
 	OpLogState      *oplog.State
 	DiffState       *diffview.State
+	EvologState     *evolog.State
 	HunkPicker      *hunkpicker.State
 	MsgEditor       *msgeditor.State
 	MergeEditor     *mergeeditor.State
@@ -125,8 +128,10 @@ type Model struct {
 	remotesOpenSeq   uint64
 	opLogSeq         uint64
 	opDetailSeq      uint64
+	evologSeq        uint64
 	cancelOpList     context.CancelFunc
 	cancelOpDetail   context.CancelFunc
+	cancelEvolog     context.CancelFunc
 	rebasePreviewSeq atomic.Uint64
 
 	immEditDialogOpen   *ui.Signal[bool]
@@ -241,8 +246,11 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		opRevertDialogOpen:  ui.NewSignal(false),
 		opRevertDialogMsg:   ui.NewSignal(""),
 		LeftTab:             ui.NewSignal(0),
+		RightTab:            ui.NewSignal(0),
 	}
 	m.Toasts = toast.NewState(toast.DefaultAutoHide, m.dispatch)
+	m.EvologState = evolog.NewState(m.DiffLayout)
+	m.EvologState.OnCopyCommitID = m.copyText
 	m.DescribeState = describe.NewState()
 	m.DescribeState.OnDescribe = func(commitID, text string) {
 		m.DescribeRevision(commitID, text)
@@ -573,6 +581,12 @@ func (m *Model) View() {
 		m.loadRevision(cid)
 	})
 
+	ui.Watch(m.RightTab.Get, func(tab, prev int) {
+		if tab == 1 && tab != prev {
+			m.refreshEvolog(m.SelectedCommitID.Peek())
+		}
+	})
+
 	ui.Watch(m.SplitWidth.Get, func(w, prev float32) {
 		if w != prev && w >= 200 && m.prefs != nil {
 			_ = m.prefs.SetSplitWidth(w)
@@ -795,7 +809,12 @@ func (m *Model) View() {
 				details.View(m.Revision, m.LoadingRev, m.RevError, m.copyText, func(targetID string) {
 					m.SelectedCommitID.Set(targetID)
 				}, m.DescribeState, m.OpenDivergence)
-				diffview.View(m.DiffState)
+				ui.Tabs(m.RightTab, "Changes", "Evolog")
+				ui.TabPanels(m.RightTab, func() {
+					diffview.View(m.DiffState)
+				}, func() {
+					evolog.View(m.EvologState)
+				}).Style(s.Grow(1), s.Width(s.Fill))
 			})
 		}).Limits(ui.SplitLimits{
 			FirstMin:  280,
@@ -2725,6 +2744,9 @@ func (m *Model) Close() {
 	if m.cancelOpDetail != nil {
 		m.cancelOpDetail()
 	}
+	if m.cancelEvolog != nil {
+		m.cancelEvolog()
+	}
 	if m.cancel != nil {
 		m.cancel()
 	}
@@ -2795,7 +2817,9 @@ func (m *Model) startLogStream() {
 					changeMatchCount++
 				}
 			}
-			if !selExists && len(rows) > 0 {
+			// Never clobber an existing non-empty selection on partial streaming batches;
+			// wait until the final batch confirms the commit is absent from the revset.
+			if !selExists && len(rows) > 0 && (final || curSel == "") {
 				switch {
 				case changeMatchCount == 1:
 					m.SelectedCommitID.Set(changeMatchID)
@@ -2864,6 +2888,39 @@ func (m *Model) loadRevision(commitID string) {
 				m.SelectedFile.Set("")
 			}
 			m.RevisionVersion.Update(func(v int) int { return v + 1 })
+			if m.RightTab != nil && m.RightTab.Peek() == 1 {
+				m.refreshEvolog(b.Details.CommitID)
+			}
+		})
+	})
+}
+
+func (m *Model) refreshEvolog(commitID string) {
+	if m.svc == nil || m.EvologState == nil {
+		return
+	}
+	commitID = strings.TrimSpace(commitID)
+	if commitID == "" {
+		m.EvologState.SetResult("", nil, nil)
+		return
+	}
+	if m.cancelEvolog != nil {
+		m.cancelEvolog()
+	}
+	m.evologSeq++
+	seq := m.evologSeq
+	m.EvologState.CommitID.Set(commitID)
+	m.EvologState.Loading.Set(true)
+	m.EvologState.ErrMsg.Set("")
+	m.cancelEvolog = m.svc.LoadEvolog(commitID, 200, func(entries []jj.EvologEntry, err error) {
+		m.dispatch(func() {
+			if m.evologSeq != seq || m.EvologState == nil {
+				return
+			}
+			if cur := m.SelectedCommitID.Peek(); cur != "" && cur != commitID {
+				return
+			}
+			m.EvologState.SetResult(commitID, entries, err)
 		})
 	})
 }
