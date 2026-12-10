@@ -13,19 +13,44 @@ import (
 )
 
 const (
-	prefRecentRepos   = "recentRepos"
-	prefTrustedRepos  = "trustedRepos"
-	prefSplitWidth    = "splitWidth"
-	prefDiffLayout    = "diffLayout"
-	prefRevsetHistory = "revsetHistory"
-	prefShowGitRemote = "showGitRemote"
-	prefShowRawGraph  = "showRawGraph"
+	prefRecentRepos      = "recentRepos"
+	prefTrustedRepos     = "trustedRepos"
+	prefSplitWidth       = "splitWidth"
+	prefDiffLayout       = "diffLayout"
+	prefDiffContextLines = "diffContextLines"
+	prefRevsetHistory    = "revsetHistory"
+	prefRevsetPresets    = "revsetPresets"
+	prefShowGitRemote    = "showGitRemote"
+	prefShowRawGraph     = "showRawGraph"
+	prefJJPath           = "jjPath"
+	prefTheme            = "theme"
+	prefLanguage         = "language"
+	prefAutoSnapshot     = "autoSnapshot"
+	prefKeymap           = "keymap"
+	prefLastUpdateCheck  = "lastUpdateCheck"
 
-	maxRecentRepos    = 20
-	maxRevsetHistory  = 30
-	defaultSplitWidth = float32(440)
-	defaultDiffLayout = "unified"
+	maxRecentRepos     = 20
+	maxRevsetHistory   = 30
+	defaultSplitWidth  = float32(440)
+	defaultDiffLayout  = "unified"
+	defaultDiffContext = 3
+	maxDiffContext     = 20
+	defaultTheme       = "system"
+	defaultLanguage    = "en"
 )
+
+// DefaultRevsetPresets returns the built-in quick-select revset chips.
+func DefaultRevsetPresets() []string {
+	return []string{
+		"default",
+		"::@",
+		"mine()",
+		"conflicts()",
+		"bookmarks()",
+		"trunk()..@",
+		"all()",
+	}
+}
 
 // PrefsStore abstracts persistent key-value JSON storage (production MyGo
 // preferences vs deterministic in-memory test store).
@@ -321,6 +346,211 @@ func (p *AppPrefs) SetShowRawGraph(v bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.store.Set(prefShowRawGraph, v)
+}
+
+// JJPath returns the persisted custom jj binary path ("" = auto-detect on PATH).
+func (p *AppPrefs) JJPath() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var s string
+	p.store.Get(prefJJPath, &s)
+	return strings.TrimSpace(s)
+}
+
+// SetJJPath persists a custom jj binary path (or "" to auto-detect).
+func (p *AppPrefs) SetJJPath(path string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.store.Set(prefJJPath, strings.TrimSpace(path))
+}
+
+// Theme returns the preferred theme mode ("system", "light", or "dark").
+func (p *AppPrefs) Theme() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var t string
+	p.store.Get(prefTheme, &t)
+	return normalizeThemePref(t)
+}
+
+// SetTheme stores the preferred theme mode ("system", "light", or "dark").
+func (p *AppPrefs) SetTheme(mode string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.store.Set(prefTheme, normalizeThemePref(mode))
+}
+
+func normalizeThemePref(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "light":
+		return "light"
+	case "dark":
+		return "dark"
+	default:
+		return defaultTheme
+	}
+}
+
+// Language returns the preferred UI locale tag ("en" or "es").
+func (p *AppPrefs) Language() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var lang string
+	p.store.Get(prefLanguage, &lang)
+	return normalizeLangPref(lang)
+}
+
+// SetLanguage stores the preferred UI locale tag ("en" or "es").
+func (p *AppPrefs) SetLanguage(lang string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.store.Set(prefLanguage, normalizeLangPref(lang))
+}
+
+func normalizeLangPref(lang string) string {
+	t := strings.ToLower(strings.TrimSpace(lang))
+	if t == "es" || strings.HasPrefix(t, "es-") || strings.HasPrefix(t, "es_") {
+		return "es"
+	}
+	return defaultLanguage
+}
+
+// DiffContextLines returns the configured diff context line count (default 3, 0..20).
+func (p *AppPrefs) DiffContextLines() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var n int
+	if !p.store.Get(prefDiffContextLines, &n) {
+		return defaultDiffContext
+	}
+	return clampDiffContext(n)
+}
+
+// SetDiffContextLines stores the diff context line count clamped to 0..20.
+func (p *AppPrefs) SetDiffContextLines(n int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.store.Set(prefDiffContextLines, clampDiffContext(n))
+}
+
+func clampDiffContext(n int) int {
+	if n < 0 {
+		return 0
+	}
+	if n > maxDiffContext {
+		return maxDiffContext
+	}
+	return n
+}
+
+// RevsetPresets returns the configured quick-select revset chips.
+func (p *AppPrefs) RevsetPresets() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var raw []string
+	if !p.store.Get(prefRevsetPresets, &raw) {
+		return DefaultRevsetPresets()
+	}
+	cleaned := cleanPresets(raw)
+	if len(cleaned) == 0 {
+		return DefaultRevsetPresets()
+	}
+	return cleaned
+}
+
+// SetRevsetPresets persists custom quick-select revset chips (empty resets to defaults).
+func (p *AppPrefs) SetRevsetPresets(presets []string) error {
+	cleaned := cleanPresets(presets)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(cleaned) == 0 {
+		return p.store.Delete(prefRevsetPresets)
+	}
+	return p.store.Set(prefRevsetPresets, cleaned)
+}
+
+func cleanPresets(presets []string) []string {
+	seen := make(map[string]struct{}, len(presets))
+	out := make([]string, 0, len(presets))
+	for _, raw := range presets {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+// AutoSnapshot returns whether background filesystem events trigger `jj` snapshots (default true).
+func (p *AppPrefs) AutoSnapshot() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var v bool
+	if !p.store.Get(prefAutoSnapshot, &v) {
+		return true
+	}
+	return v
+}
+
+// SetAutoSnapshot persists whether background filesystem events trigger automatic snapshots.
+func (p *AppPrefs) SetAutoSnapshot(v bool) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.store.Set(prefAutoSnapshot, v)
+}
+
+// Keymap returns a defensive copy of user shortcut overrides (`actionID -> accelerator/key`).
+func (p *AppPrefs) Keymap() map[string]string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var raw map[string]string
+	if !p.store.Get(prefKeymap, &raw) || len(raw) == 0 {
+		return map[string]string{}
+	}
+	out := make(map[string]string, len(raw))
+	for k, v := range raw {
+		out[k] = v
+	}
+	return out
+}
+
+// SetKeymap persists custom shortcut overrides (`actionID -> binding`).
+func (p *AppPrefs) SetKeymap(overrides map[string]string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(overrides) == 0 {
+		return p.store.Delete(prefKeymap)
+	}
+	clean := make(map[string]string, len(overrides))
+	for k, v := range overrides {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		clean[k] = strings.TrimSpace(v)
+	}
+	return p.store.Set(prefKeymap, clean)
+}
+
+// LastUpdateCheck returns the Unix timestamp (seconds) of the last update check.
+func (p *AppPrefs) LastUpdateCheck() int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var ts int64
+	p.store.Get(prefLastUpdateCheck, &ts)
+	return ts
+}
+
+// SetLastUpdateCheck persists the Unix timestamp (seconds) of the last update check.
+func (p *AppPrefs) SetLastUpdateCheck(ts int64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.store.Set(prefLastUpdateCheck, ts)
 }
 
 func pathKeyEqual(a, b string) bool {

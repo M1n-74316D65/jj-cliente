@@ -13,6 +13,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/graph"
 	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
+	"github.com/M1n-74316D65/jj-cliente/internal/keymap"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/bookmarks"
 )
@@ -105,6 +106,12 @@ type State struct {
 	HoverCommand      *ui.Signal[string]
 	OnDropRevisions   func(sourceIDs []string, targetCommitID string, zone DropZone, action DropAction)
 	OnDropBookmark    func(bookmarkName, targetCommitID string)
+	Presets           *ui.Signal[[]string]
+	Keymap            *keymap.Map
+	OnFocusDescribe   func()
+	OnFocusBookmarks  func()
+	OnNextConflict    func()
+	OnPrevConflict    func()
 	ReadOnly          func() bool
 }
 
@@ -186,23 +193,29 @@ func View(st *State) {
 				s.BorderWidth(0, 0, 1, 0),
 				s.BorderColor(s.Palette.Border),
 			).Children(func() {
-				ui.Row().Style(s.Gap(4), s.Wrap(true), s.Align(s.Center)).Children(func() {
-					for _, preset := range Presets {
-						p := preset
-						ui.Button(p).Style(
-							s.Padding(2, 8),
-							s.FontSize(11),
-							s.When(func() bool { return st.ActiveRevset.Get() == p },
-								s.Background(s.Palette.Accent),
-								s.TextColor(s.Palette.AccentText),
-							),
-						).OnClick(func() {
-							st.RevsetDraft.Set(p)
-							if st.OnApplyRevset != nil {
-								st.OnApplyRevset(p)
-							}
-						})
+				ui.Dynamic(func() {
+					presets := Presets
+					if st.Presets != nil {
+						presets = st.Presets.Get()
 					}
+					ui.Row().Style(s.Gap(4), s.Wrap(true), s.Align(s.Center)).Children(func() {
+						for _, preset := range presets {
+							p := preset
+							ui.Button(p).Style(
+								s.Padding(2, 8),
+								s.FontSize(11),
+								s.When(func() bool { return st.ActiveRevset.Get() == p },
+									s.Background(s.Palette.Accent),
+									s.TextColor(s.Palette.AccentText),
+								),
+							).OnClick(func() {
+								st.RevsetDraft.Set(p)
+								if st.OnApplyRevset != nil {
+									st.OnApplyRevset(p)
+								}
+							})
+						}
+					})
 				})
 
 				ui.Row().Style(s.Gap(6), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
@@ -292,8 +305,14 @@ func View(st *State) {
 			if ui.Current().FocusTakesText() {
 				return false
 			}
+			km := st.Keymap
+			if km == nil {
+				km = keymap.DefaultMap()
+			}
 			ro := isReadOnly(st)
-			if e.Key == ui.KeyR && e.Mods == ui.Shift {
+
+			switch {
+			case km.MatchSingle(keymap.ActionLogRebase, e):
 				if ro {
 					return true
 				}
@@ -304,9 +323,7 @@ func View(st *State) {
 						return true
 					}
 				}
-				return false
-			}
-			if e.Key == ui.KeyS && e.Mods == ui.Shift {
+			case km.MatchSingle(keymap.ActionLogSplit, e):
 				if ro {
 					return true
 				}
@@ -314,27 +331,21 @@ func View(st *State) {
 					st.OnSplit(it.Row)
 					return true
 				}
-				return false
-			}
-			if e.Mods != 0 {
-				return false
-			}
-			switch e.Key {
-			case ui.KeyJ:
+			case km.MatchSingle(keymap.ActionLogDown, e):
 				moveSelection(st, +1)
 				return true
-			case ui.KeyK:
+			case km.MatchSingle(keymap.ActionLogUp, e):
 				moveSelection(st, -1)
 				return true
-			case ui.KeySlash:
+			case km.MatchSingle(keymap.ActionLogFocusRevset, e):
 				if st.RevsetInputEl.Valid() {
 					st.RevsetInputEl.Focus()
 					return true
 				}
-			case ui.KeyG:
+			case km.MatchSingle(keymap.ActionLogJumpWC, e):
 				jumpToWorkingCopy(st)
 				return true
-			case ui.KeyN:
+			case km.MatchSingle(keymap.ActionLogNew, e):
 				if ro {
 					return true
 				}
@@ -342,7 +353,7 @@ func View(st *State) {
 					st.OnNewChild(it.Key())
 					return true
 				}
-			case ui.KeyE:
+			case km.MatchSingle(keymap.ActionLogEdit, e):
 				if ro {
 					return true
 				}
@@ -350,7 +361,7 @@ func View(st *State) {
 					st.OnEdit(it.Row)
 					return true
 				}
-			case ui.KeyA:
+			case km.MatchSingle(keymap.ActionLogAbandon, e):
 				if ro {
 					return true
 				}
@@ -361,7 +372,7 @@ func View(st *State) {
 						return true
 					}
 				}
-			case ui.KeyD:
+			case km.MatchSingle(keymap.ActionLogDuplicate, e):
 				if ro {
 					return true
 				}
@@ -372,12 +383,43 @@ func View(st *State) {
 						return true
 					}
 				}
-			case ui.KeyS:
+			case km.MatchSingle(keymap.ActionLogSquash, e):
 				if ro {
 					return true
 				}
 				if it, ok := selectedItem(st); ok && !it.Row.IsRoot() && !it.Row.Immutable && len(it.Row.Parents) > 0 && st.OnSquashIntoParent != nil {
 					st.OnSquashIntoParent(it.Row)
+					return true
+				}
+			case km.MatchSingle(keymap.ActionLogDescribe, e):
+				if ro {
+					return true
+				}
+				if st.OnFocusDescribe != nil {
+					st.OnFocusDescribe()
+					return true
+				}
+			case km.MatchSingle(keymap.ActionLogBookmark, e):
+				if st.OnFocusBookmarks != nil {
+					st.OnFocusBookmarks()
+					return true
+				}
+			case km.MatchSingle(keymap.ActionLogNextConflict, e):
+				if st.OnNextConflict != nil {
+					st.OnNextConflict()
+					return true
+				}
+			case km.MatchSingle(keymap.ActionLogPrevConflict, e):
+				if st.OnPrevConflict != nil {
+					st.OnPrevConflict()
+					return true
+				}
+			case km.MatchSingle(keymap.ActionLogResolve, e):
+				if ro {
+					return true
+				}
+				if it, ok := selectedItem(st); ok && !it.Row.IsRoot() && !it.Row.Immutable && it.Row.Conflict && st.OnResolveConflicts != nil {
+					st.OnResolveConflicts(it.Row)
 					return true
 				}
 			}

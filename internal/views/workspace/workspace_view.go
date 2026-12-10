@@ -25,6 +25,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/graph"
 	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
+	"github.com/M1n-74316D65/jj-cliente/internal/keymap"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/annotate"
@@ -97,6 +98,10 @@ type Model struct {
 	ShowGitRemote   *ui.Signal[bool]
 	ShowRawGraph    *ui.Signal[bool]
 	SplitWidth      *ui.Signal[float32]
+	DiffContext     *ui.Signal[int]
+	RevsetPresets   *ui.Signal[[]string]
+	Keymap          *keymap.Map
+	KeymapVersion   *ui.Signal[int]
 
 	Toasts  *toast.State
 	Palette *command.State
@@ -119,6 +124,7 @@ type Model struct {
 	MergeEditor     *mergeeditor.State
 
 	OnOpenRepoDialog func()
+	OnOpenSettings   func()
 	OnCopyOverride   func(string)
 
 	lastStatusCtx    *ui.Context
@@ -231,6 +237,10 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		ShowGitRemote:       ui.NewSignal(prefs.ShowGitRemote()),
 		ShowRawGraph:        ui.NewSignal(prefs.ShowRawGraph()),
 		SplitWidth:          ui.NewSignal(prefs.SplitWidth()),
+		DiffContext:         ui.NewSignal(prefs.DiffContextLines()),
+		RevsetPresets:       ui.NewSignalFunc(prefs.RevsetPresets(), nil),
+		Keymap:              keymap.FromOverrides(prefs.Keymap()),
+		KeymapVersion:       ui.NewSignal(0),
 		Palette:             pal,
 		OnOpenRepoDialog:    onOpenRepo,
 		activated:           ui.NewSignal(""),
@@ -252,6 +262,9 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		opRevertDialogMsg:   ui.NewSignal(""),
 		LeftTab:             ui.NewSignal(0),
 		RightTab:            ui.NewSignal(0),
+	}
+	if svc != nil {
+		svc.SetAutoSnapshot(prefs.AutoSnapshot())
 	}
 	m.Toasts = toast.NewState(toast.DefaultAutoHide, m.dispatch)
 	m.EvologState = evolog.NewState(m.DiffLayout)
@@ -528,6 +541,24 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		OnDropBookmark: func(bookmarkName, targetCommitID string) {
 			m.ConfirmMoveBookmark(bookmarkName, targetCommitID)
 		},
+		Presets: m.RevsetPresets,
+		Keymap:  m.Keymap,
+		OnFocusDescribe: func() {
+			if m.DescribeState != nil && m.DescribeState.InputEl.Valid() {
+				m.DescribeState.InputEl.Focus()
+			}
+		},
+		OnFocusBookmarks: func() {
+			if m.LeftTab != nil {
+				m.LeftTab.Set(1)
+			}
+		},
+		OnNextConflict: func() {
+			m.JumpToConflict(+1)
+		},
+		OnPrevConflict: func() {
+			m.JumpToConflict(-1)
+		},
 	}
 
 	m.DiffState = &diffview.State{
@@ -538,6 +569,7 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		CompareFiles:    m.CompareFiles,
 		SelectedFile:    m.SelectedFile,
 		Layout:          m.DiffLayout,
+		ContextLines:    m.DiffContext,
 		RevisionVersion: m.RevisionVersion,
 		ForceLoadPath:   m.ForceLoadPath,
 		OnToggleLayout: func() {
@@ -625,51 +657,86 @@ func (m *Model) View() {
 		m.Palette.EmptyText = i18n.TPeek("workspace_paletteEmpty")
 	})
 
-	// Only modified shortcuts are registered window-globally (single-key navigation lives on revList.OnKey).
-	ui.Shortcut(ui.Cmd, ui.KeyK, func() {
-		m.Palette.Open.Set(true)
-	})
-	ui.Shortcut(ui.Cmd, ui.KeyR, func() {
-		m.Refresh()
-	})
-	ui.Shortcut(ui.Cmd, ui.KeyL, func() {
-		m.ToggleCmdLog()
-	})
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyO, func() {
-		m.ToggleOpLog()
-	})
-	ui.Shortcut(ui.Cmd, ui.KeyF, func() {
-		if m.LogState.RevsetInputEl.Valid() {
-			m.LogState.RevsetInputEl.Focus()
+	// Register window-global modified shortcuts reactively when Keymap changes.
+	// Unmodified / Shift-only keys live strictly on revList.OnKey.
+	keymapVer := func() int {
+		if m.KeymapVersion == nil {
+			return 0
 		}
-	})
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyD, func() {
-		m.ToggleDiffLayout()
-	})
-	ui.Shortcut(ui.Cmd, ui.KeyO, func() {
-		if m.OnOpenRepoDialog != nil {
-			m.OnOpenRepoDialog()
+		return m.KeymapVersion.Get()
+	}
+	ui.DynamicOn(keymapVer, func(int) {
+		km := m.Keymap
+		if km == nil {
+			km = keymap.DefaultMap()
 		}
-	})
-	ui.Shortcut(ui.Cmd, ui.KeyZ, func() {
-		if !ui.Current().FocusTakesText() && !m.isReadOnlyState() {
-			m.Undo()
+		bindGlobal := func(actionID string, fn func()) {
+			sc := km.Global(actionID)
+			if sc.IsZero() || sc.Mods == 0 {
+				return
+			}
+			ui.Shortcut(sc.Mods, sc.Key, fn)
 		}
-	})
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ, func() {
-		if !ui.Current().FocusTakesText() && !m.isReadOnlyState() {
-			m.Redo()
-		}
-	})
-	ui.Shortcut(ui.Cmd, ui.KeyS, func() {
-		if !ui.Current().FocusTakesText() && !m.isReadOnlyState() && m.DescribeState != nil {
-			m.DescribeState.SaveDescribe()
-		}
-	})
-	ui.Shortcut(ui.Cmd, ui.KeyEnter, func() {
-		if !ui.Current().FocusTakesText() && !m.isReadOnlyState() && m.DescribeState != nil {
-			m.DescribeState.Commit()
-		}
+		bindGlobal(keymap.ActionGlobalPalette, func() {
+			m.Palette.Open.Set(true)
+		})
+		bindGlobal(keymap.ActionGlobalRefresh, func() {
+			m.Refresh()
+		})
+		bindGlobal(keymap.ActionGlobalCmdLog, func() {
+			m.ToggleCmdLog()
+		})
+		bindGlobal(keymap.ActionGlobalOpLog, func() {
+			m.ToggleOpLog()
+		})
+		bindGlobal(keymap.ActionGlobalFocusRevset, func() {
+			if m.LogState != nil && m.LogState.RevsetInputEl.Valid() {
+				m.LogState.RevsetInputEl.Focus()
+			}
+		})
+		bindGlobal(keymap.ActionGlobalDiffMode, func() {
+			m.ToggleDiffLayout()
+		})
+		bindGlobal(keymap.ActionGlobalFetch, func() {
+			if !m.isReadOnlyAtOp() {
+				m.OpenFetch()
+			}
+		})
+		bindGlobal(keymap.ActionGlobalPush, func() {
+			if !m.isReadOnlyAtOp() {
+				m.OpenPush()
+			}
+		})
+		bindGlobal(keymap.ActionGlobalOpenRepo, func() {
+			if m.OnOpenRepoDialog != nil {
+				m.OnOpenRepoDialog()
+			}
+		})
+		bindGlobal(keymap.ActionGlobalSettings, func() {
+			if m.OnOpenSettings != nil {
+				m.OnOpenSettings()
+			}
+		})
+		bindGlobal(keymap.ActionGlobalUndo, func() {
+			if !ui.Current().FocusTakesText() && !m.isReadOnlyState() {
+				m.Undo()
+			}
+		})
+		bindGlobal(keymap.ActionGlobalRedo, func() {
+			if !ui.Current().FocusTakesText() && !m.isReadOnlyState() {
+				m.Redo()
+			}
+		})
+		bindGlobal(keymap.ActionGlobalDescribeSave, func() {
+			if !ui.Current().FocusTakesText() && !m.isReadOnlyState() && m.DescribeState != nil {
+				m.DescribeState.SaveDescribe()
+			}
+		})
+		bindGlobal(keymap.ActionGlobalCommit, func() {
+			if !ui.Current().FocusTakesText() && !m.isReadOnlyState() && m.DescribeState != nil {
+				m.DescribeState.Commit()
+			}
+		})
 	})
 
 	ui.OnCleanup(func() {
@@ -747,6 +814,11 @@ func (m *Model) View() {
 					if m.OnOpenRepoDialog != nil {
 						ui.Button(i18n.TPeek("workspace_openEllipsis")).Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
 							m.OnOpenRepoDialog()
+						})
+					}
+					if m.OnOpenSettings != nil {
+						ui.Button(i18n.TPeek("workspace_settings")).Style(s.Padding(3, 10), s.FontSize(12)).OnClick(func() {
+							m.OnOpenSettings()
 						})
 					}
 				})
@@ -1093,6 +1165,68 @@ func (m *Model) ToggleGitRemote() {
 		_ = m.prefs.SetShowGitRemote(next)
 	}
 	m.rebuildLogItems()
+}
+
+// ReloadPreferences applies updated AppPrefs (diff layout, context lines,
+// presets, auto-snapshot, and keymap overrides) live to the open workspace.
+func (m *Model) ReloadPreferences() {
+	if m == nil || m.prefs == nil {
+		return
+	}
+	if m.prefs.DiffLayout() == "split" {
+		m.DiffLayout.Set(editor.DiffSplit)
+	} else {
+		m.DiffLayout.Set(editor.DiffUnified)
+	}
+	if m.DiffContext != nil {
+		m.DiffContext.Set(m.prefs.DiffContextLines())
+	}
+	if m.RevsetPresets != nil {
+		m.RevsetPresets.Set(m.prefs.RevsetPresets())
+	}
+	if m.svc != nil {
+		m.svc.SetAutoSnapshot(m.prefs.AutoSnapshot())
+	}
+	if m.Keymap != nil {
+		m.Keymap.ApplyOverrides(m.prefs.Keymap())
+	}
+	if m.KeymapVersion != nil {
+		m.KeymapVersion.Update(func(v int) int { return v + 1 })
+	}
+}
+
+// JumpToConflict selects the next (dir > 0) or previous (dir < 0) conflicted revision.
+func (m *Model) JumpToConflict(dir int) {
+	rows := m.RawRows.Peek()
+	if len(rows) == 0 {
+		return
+	}
+	step := 1
+	if dir < 0 {
+		step = -1
+	}
+	curID := m.SelectedCommitID.Peek()
+	startIdx := -1
+	for i, r := range rows {
+		if r.CommitID == curID {
+			startIdx = i
+			break
+		}
+	}
+	if startIdx < 0 {
+		if step > 0 {
+			startIdx = -1
+		} else {
+			startIdx = len(rows)
+		}
+	}
+	for offset := 1; offset <= len(rows); offset++ {
+		idx := ((startIdx+step*offset)%len(rows) + len(rows)) % len(rows)
+		if rows[idx].Conflict {
+			m.SelectedCommitID.Set(rows[idx].CommitID)
+			return
+		}
+	}
 }
 
 // CompareWithWorkingCopy diffs commitID against the current working-copy revision (@).
@@ -3059,6 +3193,13 @@ func (m *Model) rebuildLogItems() {
 func (m *Model) paletteItems() []command.Item {
 	loc := i18n.Current()
 	t := func(k string) string { return i18n.FormatIn(loc, k, nil) }
+	if m.KeymapVersion != nil {
+		_ = m.KeymapVersion.Get()
+	}
+	km := m.Keymap
+	if km == nil {
+		km = keymap.DefaultMap()
+	}
 
 	b := m.Revision.Get()
 	hasSel := b != nil
@@ -3089,17 +3230,26 @@ func (m *Model) paletteItems() []command.Item {
 	canEdit := !ro && m.DescribeState != nil && m.DescribeState.CanEdit.Get()
 	canCommit := !ro && m.DescribeState != nil && m.DescribeState.CanCommit.Get()
 
+	var splitSC ui.KeyShortcut
+	if sk := km.Single(keymap.ActionLogSplit); !sk.IsZero() {
+		var mods ui.Modifiers
+		if sk.Shift {
+			mods = ui.Shift
+		}
+		splitSC = ui.KeyShortcut{Mods: mods, Key: sk.Key}
+	}
+
 	items := []command.Item{
-		{ID: "refresh", Title: t("palette_refresh"), Keywords: "reload sync", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyR}},
-		{ID: "describe-save", Title: t("palette_describeSave"), Keywords: "describe save commit message", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyS}, Disabled: !canEdit},
-		{ID: "commit-wc", Title: t("palette_commitWC"), Keywords: "commit working copy save", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyEnter}, Disabled: !canCommit},
-		{ID: "undo", Title: t("palette_undo"), Keywords: "undo revert op", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyZ}, Disabled: ro},
-		{ID: "redo", Title: t("palette_redo"), Keywords: "redo op", Shortcut: ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyZ}, Disabled: ro},
-		{ID: "focus-revset", Title: t("palette_focusRevset"), Keywords: "search filter revset", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyF}},
+		{ID: "refresh", Title: t("palette_refresh"), Keywords: "reload sync", Shortcut: km.Global(keymap.ActionGlobalRefresh)},
+		{ID: "describe-save", Title: t("palette_describeSave"), Keywords: "describe save commit message", Shortcut: km.Global(keymap.ActionGlobalDescribeSave), Disabled: !canEdit},
+		{ID: "commit-wc", Title: t("palette_commitWC"), Keywords: "commit working copy save", Shortcut: km.Global(keymap.ActionGlobalCommit), Disabled: !canCommit},
+		{ID: "undo", Title: t("palette_undo"), Keywords: "undo revert op", Shortcut: km.Global(keymap.ActionGlobalUndo), Disabled: ro},
+		{ID: "redo", Title: t("palette_redo"), Keywords: "redo op", Shortcut: km.Global(keymap.ActionGlobalRedo), Disabled: ro},
+		{ID: "focus-revset", Title: t("palette_focusRevset"), Keywords: "search filter revset", Shortcut: km.Global(keymap.ActionGlobalFocusRevset)},
 		{ID: "jump-wc", Title: t("palette_jumpWC"), Keywords: "working copy current @"},
-		{ID: "toggle-diff", Title: layoutLabel, Keywords: "unified split diff", Shortcut: ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyD}},
-		{ID: "toggle-cmdlog", Title: cmdLogLabel, Keywords: "command log cli", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyL}},
-		{ID: "toggle-oplog", Title: opLogLabel, Keywords: "operation log history time travel at-op restore revert", Shortcut: ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyO}},
+		{ID: "toggle-diff", Title: layoutLabel, Keywords: "unified split diff", Shortcut: km.Global(keymap.ActionGlobalDiffMode)},
+		{ID: "toggle-cmdlog", Title: cmdLogLabel, Keywords: "command log cli", Shortcut: km.Global(keymap.ActionGlobalCmdLog)},
+		{ID: "toggle-oplog", Title: opLogLabel, Keywords: "operation log history time travel at-op restore revert", Shortcut: km.Global(keymap.ActionGlobalOpLog)},
 		{ID: "exit-at-op", Title: t("palette_exitAtOp"), Keywords: "at-op exit read-only present", Disabled: !ro},
 		{ID: "toggle-raw-graph", Title: rawLabel, Keywords: "graph unicode debug"},
 		{ID: "toggle-git-remote", Title: gitLabel, Keywords: "colocated git bookmark remote"},
@@ -3107,19 +3257,24 @@ func (m *Model) paletteItems() []command.Item {
 		{ID: "copy-commit", Title: t("palette_copyCommit"), Keywords: "clipboard commit sha id", Disabled: !hasSel},
 		{ID: "compare-wc", Title: t("palette_compareWC"), Keywords: "diff interdiff compare", Disabled: !hasSel || isWC},
 		{ID: "rebase", Title: t("palette_rebase"), Keywords: "rebase move onto after before", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable},
-		{ID: "split", Title: t("palette_split"), Keywords: "interactive hunk commit split", Shortcut: ui.KeyShortcut{Mods: ui.Shift, Key: ui.KeyS}, Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable},
+		{ID: "split", Title: t("palette_split"), Keywords: "interactive hunk commit split", Shortcut: splitSC, Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable},
 		{ID: "squash-interactive", Title: t("palette_squashInteractive"), Keywords: "squash interactive tool", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable || len(b.Details.Parents) == 0},
 		{ID: "restore-interactive", Title: t("palette_restoreInteractive"), Keywords: "restore revert interactive tool", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable || len(b.Details.Parents) == 0},
 		{ID: "diffedit", Title: t("palette_diffedit"), Keywords: "diffedit touch up hunk", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable},
 		{ID: "resolve", Title: t("palette_resolve"), Keywords: "conflict merge resolve", Disabled: ro || !hasSel || b.Details.IsRoot() || b.Details.Immutable || !b.Details.Conflict},
 		{ID: "resolve-divergence", Title: t("palette_resolveDivergence"), Keywords: "divergent change resolve", Disabled: ro || !hasSel || !b.Details.Divergent},
-		{ID: "git-fetch", Title: t("palette_gitFetch"), Keywords: "fetch remote pull sync", Disabled: ro},
-		{ID: "git-push", Title: t("palette_gitPush"), Keywords: "push remote publish bookmark", Disabled: ro},
+		{ID: "git-fetch", Title: t("palette_gitFetch"), Keywords: "fetch remote pull sync", Shortcut: km.Global(keymap.ActionGlobalFetch), Disabled: ro},
+		{ID: "git-push", Title: t("palette_gitPush"), Keywords: "push remote publish bookmark", Shortcut: km.Global(keymap.ActionGlobalPush), Disabled: ro},
 		{ID: "update-stale", Title: t("palette_updateStale"), Keywords: "workspace stale recover", Disabled: ro || m.StaleWarning.Get() == ""},
-		{ID: "open-repo", Title: t("palette_openRepo"), Keywords: "workspace switch window", Shortcut: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyO}, Disabled: m.OnOpenRepoDialog == nil},
+		{ID: "open-repo", Title: t("palette_openRepo"), Keywords: "workspace switch window", Shortcut: km.Global(keymap.ActionGlobalOpenRepo), Disabled: m.OnOpenRepoDialog == nil},
+		{ID: "settings", Title: t("palette_settings"), Keywords: "settings preferences keymap theme", Shortcut: km.Global(keymap.ActionGlobalSettings), Disabled: m.OnOpenSettings == nil},
 	}
 
-	for _, preset := range logview.Presets {
+	presets := logview.Presets
+	if m.RevsetPresets != nil {
+		presets = m.RevsetPresets.Get()
+	}
+	for _, preset := range presets {
 		items = append(items, command.Item{
 			ID:       "preset:" + preset,
 			Title:    i18n.FormatIn(loc, "workspace_revsetPreset", map[string]any{"preset": preset}),
@@ -3225,6 +3380,10 @@ func (m *Model) runCommand(id string) {
 	case "resolve-divergence":
 		if row, ok := m.selectedLogRow(); ok && row.Divergent {
 			m.OpenDivergence(row.ChangeID, row.CommitID)
+		}
+	case "settings":
+		if m.OnOpenSettings != nil {
+			m.OnOpenSettings()
 		}
 	case "git-fetch":
 		m.OpenFetch()

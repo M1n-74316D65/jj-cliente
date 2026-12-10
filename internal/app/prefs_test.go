@@ -93,3 +93,75 @@ func TestAppPrefs_RecentsTrustHistoryAndLayout(t *testing.T) {
 		t.Fatal("modified unsafe setting must re-prompt")
 	}
 }
+
+func TestAppPrefs_SettingsDefaultsAndPersistence(t *testing.T) {
+	store := app.NewMemoryPrefsStore()
+	prefs := app.NewAppPrefs(store)
+
+	if prefs.JJPath() != "" {
+		t.Fatalf("default JJPath = %q, want empty", prefs.JJPath())
+	}
+	if prefs.Theme() != "system" {
+		t.Fatalf("default Theme = %q, want system", prefs.Theme())
+	}
+	if prefs.Language() != "en" {
+		t.Fatalf("default Language = %q, want en", prefs.Language())
+	}
+	if prefs.DiffContextLines() != 3 {
+		t.Fatalf("default DiffContextLines = %d, want 3", prefs.DiffContextLines())
+	}
+	if !prefs.AutoSnapshot() {
+		t.Fatal("default AutoSnapshot = false, want true")
+	}
+	if presets := prefs.RevsetPresets(); len(presets) != len(app.DefaultRevsetPresets()) {
+		t.Fatalf("default RevsetPresets len = %d, want %d", len(presets), len(app.DefaultRevsetPresets()))
+	}
+	if km := prefs.Keymap(); len(km) != 0 {
+		t.Fatalf("default Keymap = %v, want empty", km)
+	}
+	if prefs.LastUpdateCheck() != 0 {
+		t.Fatalf("default LastUpdateCheck = %d, want 0", prefs.LastUpdateCheck())
+	}
+
+	_ = prefs.SetJJPath("  /usr/local/bin/jj  ")
+	_ = prefs.SetTheme("dark")
+	_ = prefs.SetLanguage("es-ES")
+	_ = prefs.SetDiffContextLines(0) // explicit zero must stick
+	_ = prefs.SetAutoSnapshot(false)
+	_ = prefs.SetRevsetPresets([]string{"default", " mine() ", "default", ""})
+	_ = prefs.SetKeymap(map[string]string{"global.refresh": "CmdOrCtrl+R", "log.down": "n"})
+	_ = prefs.SetLastUpdateCheck(1735000000)
+
+	reloaded := app.NewAppPrefs(store)
+	if reloaded.JJPath() != "/usr/local/bin/jj" {
+		t.Fatalf("JJPath = %q", reloaded.JJPath())
+	}
+	if reloaded.Theme() != "dark" || reloaded.Language() != "es" {
+		t.Fatalf("Theme=%q Language=%q", reloaded.Theme(), reloaded.Language())
+	}
+	if reloaded.DiffContextLines() != 0 {
+		t.Fatalf("DiffContextLines = %d, want 0", reloaded.DiffContextLines())
+	}
+	if reloaded.AutoSnapshot() {
+		t.Fatal("AutoSnapshot = true after SetAutoSnapshot(false)")
+	}
+	if got := reloaded.RevsetPresets(); len(got) != 2 || got[0] != "default" || got[1] != "mine()" {
+		t.Fatalf("RevsetPresets = %v", got)
+	}
+	if km := reloaded.Keymap(); km["global.refresh"] != "CmdOrCtrl+R" || km["log.down"] != "n" {
+		t.Fatalf("Keymap = %v", km)
+	}
+	if reloaded.LastUpdateCheck() != 1735000000 {
+		t.Fatalf("LastUpdateCheck = %d", reloaded.LastUpdateCheck())
+	}
+
+	// Clamping out-of-range DiffContextLines and clearing RevsetPresets.
+	_ = reloaded.SetDiffContextLines(99)
+	if reloaded.DiffContextLines() != 20 {
+		t.Fatalf("clamped DiffContextLines = %d, want 20", reloaded.DiffContextLines())
+	}
+	_ = reloaded.SetRevsetPresets(nil)
+	if len(reloaded.RevsetPresets()) != len(app.DefaultRevsetPresets()) {
+		t.Fatalf("expected default presets after clearing: %v", reloaded.RevsetPresets())
+	}
+}

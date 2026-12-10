@@ -5,14 +5,17 @@ import (
 	"encoding/hex"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/M1n-74316D65/jj-cliente/internal/app"
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/settings"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/start"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/trust"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/workspace"
@@ -29,28 +32,128 @@ func newStartViewModel(cfg guiLaunchConfig, recents []string, picker app.FolderP
 }
 
 type mygoHost struct {
-	cfg            guiLaunchConfig
 	userConfigRoot string
 
-	mu         sync.Mutex
-	startModel *start.Model
+	mu            sync.Mutex
+	cfg           guiLaunchConfig
+	startModel    *start.Model
+	repoModels    map[string]*workspace.Model
+	settingsWin   *mygo.Window
+	settingsState *settings.State
 }
 
 func newMyGoHost(cfg guiLaunchConfig, userConfigRoot string) *mygoHost {
 	return &mygoHost{
 		cfg:            cfg,
 		userConfigRoot: userConfigRoot,
+		repoModels:     make(map[string]*workspace.Model),
 	}
 }
 
+func (h *mygoHost) snapshotCfg() guiLaunchConfig {
+	h.mu.Lock()
+	c := h.cfg
+	h.mu.Unlock()
+	return c
+}
+
+func (h *mygoHost) OpenSettings(mgr *app.WindowManager) {
+	h.mu.Lock()
+	if h.settingsWin != nil {
+		w := h.settingsWin
+		h.mu.Unlock()
+		w.Focus()
+		return
+	}
+	userPATH := h.cfg.UserPATH
+	h.mu.Unlock()
+
+	var st *settings.State
+	st = settings.NewState(settings.Options{
+		Prefs:      mgr.Prefs(),
+		FilePicker: app.NativeFilePicker{},
+		ValidateJJ: func(path string) (string, bool, error) {
+			_, ver, ok, status := resolveJJBinary(path, userPATH)
+			if !ok {
+				return "", false, errors.New(status)
+			}
+			return ver.String(), true, nil
+		},
+		OnChanged: func() {
+			jjBin, jjVer, jjOK, jjStatus := resolveJJBinary(mgr.Prefs().JJPath(), userPATH)
+
+			h.mu.Lock()
+			if jjOK || strings.TrimSpace(mgr.Prefs().JJPath()) == "" {
+				h.cfg.JJBin = jjBin
+				h.cfg.JJVersion = jjVer
+				h.cfg.JJOK = jjOK
+				h.cfg.JJStatus = jjStatus
+				if h.startModel != nil {
+					h.startModel.JJBin = jjBin
+					h.startModel.JJOK = jjOK
+					h.startModel.JJStatus = jjStatus
+				}
+			}
+			openRepos := make([]*workspace.Model, 0, len(h.repoModels))
+			for _, m := range h.repoModels {
+				if m != nil {
+					openRepos = append(openRepos, m)
+				}
+			}
+			h.mu.Unlock()
+
+			for _, ws := range openRepos {
+				model := ws
+				if post := model.GetPost(); post != nil {
+					post(func() {
+						model.ReloadPreferences()
+					})
+				} else {
+					model.ReloadPreferences()
+				}
+			}
+		},
+	})
+
+	win := mygo.NewWindow(mygo.WindowOptions{
+		Title:     i18n.TPeek("settings_title"),
+		Width:     760,
+		Height:    680,
+		MinWidth:  560,
+		MinHeight: 460,
+		StateKey:  "settings",
+		Content: ui.View(func() {
+			settings.View(st)
+		}),
+	})
+	st.ParentWin = win
+
+	h.mu.Lock()
+	h.settingsWin = win
+	h.settingsState = st
+	h.mu.Unlock()
+
+	win.OnClosed(func() {
+		h.mu.Lock()
+		if h.settingsWin == win {
+			h.settingsWin = nil
+			h.settingsState = nil
+		}
+		h.mu.Unlock()
+	})
+}
+
 func (h *mygoHost) OpenStartScreen(mgr *app.WindowManager) app.WindowHandle {
-	m := newStartViewModel(h.cfg, mgr.Prefs().RecentRepos(), app.NativeFolderPicker{})
+	m := newStartViewModel(h.snapshotCfg(), mgr.Prefs().RecentRepos(), app.NativeFolderPicker{})
 	m.OnOpenPath = func(p string) {
 		h.RequestOpenRepo(mgr, p)
 	}
 	m.OnRemoveRecent = func(p string) {
 		_ = mgr.Prefs().RemoveRecentRepo(p)
 		m.Recents.Set(mgr.Prefs().RecentRepos())
+	}
+	m.OnOpenSettings = func() {
+		h.OpenSettings(mgr)
 	}
 	m.Trust = trust.NewState(func(rep jj.TrustReport) {
 		dec := mgr.OpenRepo(rep.CanonicalRoot, true)
@@ -103,7 +206,7 @@ func (h *mygoHost) currentStartModel(mgr *app.WindowManager) *start.Model {
 // RequestOpenRepo gates jj execution on JJ availability and repository trust
 // before constructing a workspace Window and spawning any jj subprocess.
 func (h *mygoHost) RequestOpenRepo(mgr *app.WindowManager, dir string) {
-	if !h.cfg.JJOK {
+	if !h.snapshotCfg().JJOK {
 		h.ShowStartError(mgr, "jj >= 0.48.0 is required on your PATH to open repositories.")
 		return
 	}
@@ -139,10 +242,11 @@ func (h *mygoHost) ShowStartError(mgr *app.WindowManager, msg string) {
 }
 
 func (h *mygoHost) OpenRepoWindow(mgr *app.WindowManager, key string, layout jj.WorkspaceLayout) app.WindowHandle {
+	cfgSnap := h.snapshotCfg()
 	runner := &jj.ExecRunner{
-		Bin:    h.cfg.JJBin,
+		Bin:    cfgSnap.JJBin,
 		Repo:   layout.WorkspaceRoot,
-		GitBin: h.cfg.GitBin,
+		GitBin: cfgSnap.GitBin,
 	}
 
 	var (
@@ -153,7 +257,7 @@ func (h *mygoHost) OpenRepoWindow(mgr *app.WindowManager, key string, layout jj.
 
 	svc := repo.NewService(repo.ServiceOptions{
 		Layout:         layout,
-		Version:        h.cfg.JJVersion,
+		Version:        cfgSnap.JJVersion,
 		Runner:         runner,
 		UserConfigRoot: h.userConfigRoot,
 		OnRepoChanged: func(repo.ChangeKind) {
@@ -204,6 +308,16 @@ func (h *mygoHost) OpenRepoWindow(mgr *app.WindowManager, key string, layout jj.
 	}
 
 	wsModel = workspace.NewModel(svc, mgr.Prefs(), openRepoFromWindow)
+	wsModel.OnOpenSettings = func() {
+		h.OpenSettings(mgr)
+	}
+
+	h.mu.Lock()
+	if h.repoModels == nil {
+		h.repoModels = make(map[string]*workspace.Model)
+	}
+	h.repoModels[key] = wsModel
+	h.mu.Unlock()
 
 	win = mygo.NewWindow(mygo.WindowOptions{
 		Title:     repoWindowTitle(layout),
@@ -223,6 +337,9 @@ func (h *mygoHost) OpenRepoWindow(mgr *app.WindowManager, key string, layout jj.
 	})
 
 	win.OnClosed(func() {
+		h.mu.Lock()
+		delete(h.repoModels, key)
+		h.mu.Unlock()
 		wsModel.Close()
 		mgr.OnRepoClosed(key)
 	})

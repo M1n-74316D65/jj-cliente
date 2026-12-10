@@ -56,7 +56,8 @@ type Service struct {
 	bridgeMu  sync.Mutex
 	bridgeSrv *bridge.Server
 
-	stale atomic.Bool
+	stale        atomic.Bool
+	autoSnapshot atomic.Bool
 
 	metaMu      sync.RWMutex
 	opID        string
@@ -94,6 +95,7 @@ func NewService(opts ServiceOptions) *Service {
 		ctx:    ctx,
 		cancel: cancel,
 	}
+	s.autoSnapshot.Store(true)
 
 	if opts.Runner != nil {
 		if er, ok := opts.Runner.(*jj.ExecRunner); ok {
@@ -538,6 +540,23 @@ func (s *Service) handleColocatedGitEvent() {
 	}
 }
 
+// SetAutoSnapshot enables or disables debounced auto-snapshots triggered by
+// workspace file change events.
+func (s *Service) SetAutoSnapshot(enabled bool) {
+	if s == nil {
+		return
+	}
+	s.autoSnapshot.Store(enabled)
+}
+
+// AutoSnapshot reports whether workspace file changes trigger debounced snapshots.
+func (s *Service) AutoSnapshot() bool {
+	if s == nil {
+		return false
+	}
+	return s.autoSnapshot.Load()
+}
+
 // RequestSnapshot schedules a coalesced, debounced workspace snapshot unless
 // ErrStaleWorkingCopy or ReadOnlyAtOp is active.
 func (s *Service) RequestSnapshot() {
@@ -548,6 +567,9 @@ func (s *Service) RequestSnapshot() {
 }
 
 func (s *Service) handleWorkspaceEvent() {
+	if !s.AutoSnapshot() {
+		return
+	}
 	s.RequestSnapshot()
 }
 

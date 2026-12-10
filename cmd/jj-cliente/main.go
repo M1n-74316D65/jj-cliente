@@ -12,7 +12,9 @@ import (
 
 	"github.com/M1n-74316D65/jj-cliente/internal/app"
 	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
+	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
+	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 )
 
 const (
@@ -138,6 +140,28 @@ func resolveJJStatus(userPATH string) (jjBin string, status string) {
 	return jjBin, status
 }
 
+func resolveJJBinary(customPath, userPATH string) (jjBin string, ver jj.Version, ok bool, status string) {
+	trimmed := strings.TrimSpace(customPath)
+	if trimmed == "" {
+		return resolveJJEnv(userPATH)
+	}
+	info, err := os.Stat(trimmed)
+	if err != nil {
+		return trimmed, jj.Version{}, false, fmt.Sprintf("jj unavailable: %v", err)
+	}
+	if info.IsDir() {
+		return trimmed, jj.Version{}, false, "jj unavailable: path is a directory"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), jjVersionTimeout)
+	defer cancel()
+
+	ver, err = jj.CheckBinaryVersion(ctx, trimmed)
+	if err != nil {
+		return trimmed, jj.Version{}, false, fmt.Sprintf("jj unavailable: %v", err)
+	}
+	return trimmed, ver, true, "jj " + ver.String()
+}
+
 func resolveJJEnv(userPATH string) (jjBin string, ver jj.Version, ok bool, status string) {
 	jjBin, err := app.FindJJBinary(userPATH)
 	if err != nil {
@@ -187,6 +211,16 @@ func runMyGoWindow(cfg guiLaunchConfig, stderr io.Writer) (exitCode int) {
 	}
 
 	prefs := app.NewAppPrefs(app.MyGoPrefsStore{})
+	theme.ApplyStartup(prefs.Theme())
+	i18n.SetLocale(prefs.Language())
+	if customJJ := strings.TrimSpace(prefs.JJPath()); customJJ != "" {
+		if jjBin, jjVer, jjOK, jjStatus := resolveJJBinary(customJJ, cfg.UserPATH); jjOK {
+			cfg.JJBin = jjBin
+			cfg.JJVersion = jjVer
+			cfg.JJOK = true
+			cfg.JJStatus = jjStatus
+		}
+	}
 	userCfgRoot := jj.DefaultUserConfigRoot(cfg.Env)
 	host := newMyGoHost(cfg, userCfgRoot)
 	mgr := app.NewWindowManager(app.WindowManagerConfig{

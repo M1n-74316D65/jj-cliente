@@ -707,6 +707,104 @@
   "remotes_pushDone": "Push completed.",
   "remotes_cancelled": "Cancelled",
   "remotes_backwardsWarn": "Dry-run shows bookmark moving backwards or sideways. Consider fetching or moving bookmarks first.",
-  "remotes_staleWarn": "Remote bookmark info may be stale — fetch before pushing."
+  "remotes_staleWarn": "Remote bookmark info may be stale — fetch before pushing.",
+
+  "settings_title": "Settings",
+  "settings_subtitle": "Configure the jj executable, appearance, diff defaults, revset presets, and keyboard shortcuts.",
+  "settings_sectionGeneral": "General",
+  "settings_sectionDiff": "Diff",
+  "settings_sectionPresets": "Revset Presets",
+  "settings_sectionKeymap": "Keyboard Shortcuts",
+  "settings_jjPathLabel": "jj Binary Path",
+  "settings_jjPathPlaceholder": "Auto-detect from PATH (or enter custom binary path…)",
+  "settings_jjPathBrowse": "Browse…",
+  "settings_jjPathBrowseTitle": "Select jj Executable",
+  "settings_jjPathValidate": "Validate",
+  "settings_jjPathAuto": "Auto",
+  "settings_jjUsingAuto": "Using auto-detected jj from PATH",
+  "settings_jjFound": "Detected jj: {version}",
+  "@settings_jjFound": {
+    "placeholders": {
+      "version": {"type": "String"}
+    }
+  },
+  "settings_jjNotFound": "Invalid jj binary: {error}",
+  "@settings_jjNotFound": {
+    "placeholders": {
+      "error": {"type": "String"}
+    }
+  },
+  "settings_themeLabel": "Theme",
+  "settings_themeSystem": "System",
+  "settings_themeLight": "Light",
+  "settings_themeDark": "Dark",
+  "settings_langLabel": "Language",
+  "settings_langEn": "English",
+  "settings_langEs": "Español",
+  "settings_autoSnapshotLabel": "Auto-snapshot working copy on file changes",
+  "settings_diffLayoutLabel": "Default Diff Layout",
+  "settings_diffLayoutUnified": "Unified",
+  "settings_diffLayoutSplit": "Split",
+  "settings_diffContextLabel": "Context Lines (0–20)",
+  "settings_diffContextErr": "Enter an integer between 0 and 20.",
+  "settings_presetsPlaceholder": "New revset preset (e.g. trunk()..@)",
+  "settings_presetsAdd": "Add",
+  "settings_presetsReset": "Reset Presets",
+  "settings_presetRemove": "Remove preset {preset}",
+  "@settings_presetRemove": {
+    "placeholders": {
+      "preset": {"type": "String"}
+    }
+  },
+  "settings_keymapGlobalTitle": "Global Window Shortcuts",
+  "settings_keymapLogTitle": "Revision List Single-Key Bindings",
+  "settings_keymapGlobalHint": "Press a key with Cmd/Ctrl/Alt or a function key. Unmodified letter keys belong to Revision List below.",
+  "settings_keymapLogHint": "Click or press Enter/Space, then press a single key (or Shift+key). Backspace/Delete unbinds; Escape cancels.",
+  "settings_keymapRecorderPlaceholder": "Record shortcut",
+  "settings_keymapRecording": "Press a key…",
+  "settings_keymapUnbound": "Unbound",
+  "settings_keymapClear": "Clear",
+  "settings_keymapReservedErr": "Navigation keys (arrows, Enter, Space, Escape, Tab, Home, End, PageUp, PageDown) cannot be rebound.",
+  "settings_keymapModifierErr": "Single-key bindings only accept unmodified keys or Shift+key.",
+  "settings_keymapConflict": "{binding} conflicts with {action}",
+  "@settings_keymapConflict": {
+    "placeholders": {
+      "binding": {"type": "String"},
+      "action": {"type": "String"}
+    }
+  },
+  "settings_restoreDefaults": "Restore Defaults",
+
+  "keymap_global_palette": "Command Palette",
+  "keymap_global_describeSave": "Save Description",
+  "keymap_global_commit": "Commit Working Copy",
+  "keymap_global_undo": "Undo Operation",
+  "keymap_global_redo": "Redo Operation",
+  "keymap_global_focusRevset": "Focus Revset Input",
+  "keymap_global_refresh": "Refresh Repository",
+  "keymap_global_opLog": "Toggle Operation Log",
+  "keymap_global_cmdLog": "Toggle Command Log",
+  "keymap_global_diffMode": "Toggle Unified / Split Diff",
+  "keymap_global_fetch": "Git Fetch",
+  "keymap_global_push": "Git Push",
+  "keymap_global_openRepo": "Open Repository",
+  "keymap_global_settings": "Open Settings",
+
+  "keymap_log_down": "Move Selection Down",
+  "keymap_log_up": "Move Selection Up",
+  "keymap_log_focusRevset": "Focus Revset Filter",
+  "keymap_log_jumpWC": "Jump to Working Copy (@)",
+  "keymap_log_new": "New Child Revision",
+  "keymap_log_edit": "Edit Revision",
+  "keymap_log_squash": "Squash into Parent",
+  "keymap_log_duplicate": "Duplicate Revision",
+  "keymap_log_rebase": "Rebase Revision",
+  "keymap_log_split": "Split Revision",
+  "keymap_log_abandon": "Abandon Revision",
+  "keymap_log_describe": "Describe Revision",
+  "keymap_log_bookmark": "Create / Move Bookmark",
+  "keymap_log_nextConflict": "Next Conflicted Revision",
+  "keymap_log_prevConflict": "Previous Conflicted Revision",
+  "keymap_log_resolve": "Resolve Conflicts"
 }
 

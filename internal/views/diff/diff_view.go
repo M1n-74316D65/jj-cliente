@@ -23,6 +23,7 @@ type State struct {
 	CompareFiles    *ui.Signal[[]repo.FileDiff]
 	SelectedFile    *ui.Signal[string]
 	Layout          *ui.Signal[editor.DiffLayout]
+	ContextLines    *ui.Signal[int]
 	RevisionVersion *ui.Signal[int]
 	ForceLoadPath   *ui.Signal[string]
 
@@ -38,13 +39,14 @@ func (st *State) isReadOnly() bool {
 }
 
 type diffMountKey struct {
-	RevVer      int
-	FilePath    string
-	Layout      editor.DiffLayout
-	ForceLoad   bool
-	CompareFrom string
-	CompareTo   string
-	Locale      string
+	RevVer       int
+	FilePath     string
+	Layout       editor.DiffLayout
+	ContextLines int
+	ForceLoad    bool
+	CompareFrom  string
+	CompareTo    string
+	Locale       string
 }
 
 // View renders the Diff toolbar, changed-file list, and DynamicOn-remounted DiffView/cards.
@@ -175,14 +177,19 @@ func View(st *State) {
 		// Diff body remounted cleanly only when revision version, file, layout, force-load, compare target, or locale changes.
 		ui.DynamicOn(func() diffMountKey {
 			sel := st.SelectedFile.Get()
+			ctxLines := 3
+			if st.ContextLines != nil {
+				ctxLines = st.ContextLines.Get()
+			}
 			return diffMountKey{
-				RevVer:      st.RevisionVersion.Get(),
-				FilePath:    sel,
-				Layout:      st.Layout.Get(),
-				ForceLoad:   sel != "" && st.ForceLoadPath.Get() == sel,
-				CompareFrom: st.CompareFrom.Get(),
-				CompareTo:   st.CompareTo.Get(),
-				Locale:      i18n.Current(),
+				RevVer:       st.RevisionVersion.Get(),
+				FilePath:     sel,
+				Layout:       st.Layout.Get(),
+				ContextLines: ctxLines,
+				ForceLoad:    sel != "" && st.ForceLoadPath.Get() == sel,
+				CompareFrom:  st.CompareFrom.Get(),
+				CompareTo:    st.CompareTo.Get(),
+				Locale:       i18n.Current(),
 			}
 		}, func(k diffMountKey) {
 			files := activeFilesPeek()
@@ -226,7 +233,7 @@ func renderSelectedFileDiff(st *State, f repo.FileDiff, k diffMountKey) {
 		renderNoticeCard(i18n.TPeek("diff_emptyTitle"), f.DisplayPath(), f.Reason, f)
 	case repo.DiffKindTooLarge:
 		if k.ForceLoad && f.Patch != nil {
-			mountPatchOnly(f, k.Layout)
+			mountPatchOnly(f, k.Layout, k.ContextLines)
 			return
 		}
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(16), s.Gap(8)).Children(func() {
@@ -243,10 +250,13 @@ func renderSelectedFileDiff(st *State, f repo.FileDiff, k diffMountKey) {
 		})
 	case repo.DiffKindFullText:
 		if f.Patch == nil {
-			mountFullTextSynthetic(f, k.Layout)
+			mountFullTextSynthetic(f, k.Layout, k.ContextLines)
 			return
 		}
-		d := &editor.DiffState{Layout: k.Layout}
+		d := &editor.DiffState{
+			Layout:       k.Layout,
+			ContextLines: editorContextLines(k.ContextLines),
+		}
 		if err := d.SetPatchFiles(*f.Patch, f.OldText, f.NewText); err != nil {
 			d.SetPatch(*f.Patch)
 		}
@@ -256,21 +266,37 @@ func renderSelectedFileDiff(st *State, f repo.FileDiff, k diffMountKey) {
 			renderNoticeCard(i18n.TPeek("diff_emptyPatchTitle"), f.DisplayPath(), i18n.TPeek("diff_noHunks"), f)
 			return
 		}
-		mountPatchOnly(f, k.Layout)
+		mountPatchOnly(f, k.Layout, k.ContextLines)
 	}
 }
 
-func mountFullTextSynthetic(f repo.FileDiff, layout editor.DiffLayout) {
+func editorContextLines(n int) int {
+	if n <= 0 {
+		return -1
+	}
+	if n > 20 {
+		return 20
+	}
+	return n
+}
+
+func mountFullTextSynthetic(f repo.FileDiff, layout editor.DiffLayout, contextLines int) {
 	p := editor.DiffPatch(f.Meta.SourcePath, f.DisplayPath(), f.OldText, f.NewText)
-	d := &editor.DiffState{Layout: layout}
+	d := &editor.DiffState{
+		Layout:       layout,
+		ContextLines: editorContextLines(contextLines),
+	}
 	if err := d.SetPatchFiles(p, f.OldText, f.NewText); err != nil {
 		d.SetPatch(p)
 	}
 	editor.DiffView(d).Style(s.Grow(1), s.Width(s.Fill))
 }
 
-func mountPatchOnly(f repo.FileDiff, layout editor.DiffLayout) {
-	d := &editor.DiffState{Layout: layout}
+func mountPatchOnly(f repo.FileDiff, layout editor.DiffLayout, contextLines int) {
+	d := &editor.DiffState{
+		Layout:       layout,
+		ContextLines: editorContextLines(contextLines),
+	}
 	d.SetPatch(*f.Patch)
 	editor.DiffView(d).Style(s.Grow(1), s.Width(s.Fill))
 }

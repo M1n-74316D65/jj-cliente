@@ -63,6 +63,7 @@ type Model struct {
 	ParentWin      *mygo.Window
 	OnOpenPath     func(path string)
 	OnRemoveRecent func(path string)
+	OnOpenSettings func()
 
 	postMu      sync.RWMutex
 	dispatchFn  func(func())
@@ -577,6 +578,9 @@ func View(m *Model) {
 						m.InspectInitDir(m.InitDest.Peek())
 						m.InitOpen.Set(true)
 					})
+					if m.OnOpenSettings != nil {
+						ui.Button(i18n.TPeek("workspace_settings")).OnClick(m.OnOpenSettings)
+					}
 				})
 
 				ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
