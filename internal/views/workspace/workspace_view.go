@@ -28,6 +28,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/keymap"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
+	"github.com/M1n-74316D65/jj-cliente/internal/updater"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/annotate"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/askpass"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/bookmarks"
@@ -126,6 +127,14 @@ type Model struct {
 	OnOpenRepoDialog func()
 	OnOpenSettings   func()
 	OnCopyOverride   func(string)
+
+	Updater           *updater.Manager
+	UpdateAvail       *ui.Signal[string]
+	UpdateDownloading *ui.Signal[bool]
+	UpdateReady       *ui.Signal[string]
+	UpdateErr         *ui.Signal[string]
+	pendingUpdateMu   sync.Mutex
+	pendingUpdate     *updater.AvailableUpdate
 
 	lastStatusCtx    *ui.Context
 	activated        *ui.Signal[string]
@@ -241,6 +250,10 @@ func NewModel(svc *repo.Service, prefs *app.AppPrefs, onOpenRepo func()) *Model 
 		RevsetPresets:       ui.NewSignalFunc(prefs.RevsetPresets(), nil),
 		Keymap:              keymap.FromOverrides(prefs.Keymap()),
 		KeymapVersion:       ui.NewSignal(0),
+		UpdateAvail:         ui.NewSignal(""),
+		UpdateDownloading:   ui.NewSignal(false),
+		UpdateReady:         ui.NewSignal(""),
+		UpdateErr:           ui.NewSignal(""),
 		Palette:             pal,
 		OnOpenRepoDialog:    onOpenRepo,
 		activated:           ui.NewSignal(""),
@@ -883,6 +896,66 @@ func (m *Model) View() {
 			})
 		})
 
+		ui.Show(func() bool {
+			if m.Updater == nil || !m.Updater.Enabled() {
+				return false
+			}
+			return (m.UpdateAvail != nil && m.UpdateAvail.Get() != "") ||
+				(m.UpdateReady != nil && m.UpdateReady.Get() != "") ||
+				(m.UpdateDownloading != nil && m.UpdateDownloading.Get()) ||
+				(m.UpdateErr != nil && m.UpdateErr.Get() != "")
+		}, func() {
+			ui.Row().Role(ui.RoleAlert).Style(
+				s.Width(s.Fill),
+				s.Padding(6, 12),
+				s.Gap(8),
+				s.Align(s.Center),
+				s.Background(theme.InfoBannerBG),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(theme.InfoBannerBorder),
+			).Children(func() {
+				ui.Show(func() bool { return m.UpdateErr != nil && m.UpdateErr.Get() != "" }, func() {
+					ui.Text(func() string { return m.UpdateErr.Get() }).
+						Style(s.TextColor(theme.DangerBannerText), s.FontSize(12), s.Grow(1), s.Width(s.Fill))
+				})
+				ui.Show(func() bool { return m.UpdateReady != nil && m.UpdateReady.Get() != "" }, func() {
+					ui.Text(func() string {
+						return i18n.Tf("updater_ready", map[string]any{"version": m.UpdateReady.Get()})
+					}).Style(s.TextColor(theme.InfoBannerText), s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1), s.Width(s.Fill))
+					ui.Button(func() string { return i18n.T("updater_relaunchBtn") }).Style(s.Padding(2, 10), s.FontSize(11)).OnClick(func() {
+						m.RelaunchApp()
+					})
+				})
+				ui.Show(func() bool {
+					return m.UpdateDownloading != nil && m.UpdateDownloading.Get() && (m.UpdateReady == nil || m.UpdateReady.Get() == "")
+				}, func() {
+					ui.Text(func() string {
+						ver := ""
+						if m.UpdateAvail != nil {
+							ver = m.UpdateAvail.Get()
+						}
+						return i18n.Tf("updater_installing", map[string]any{"version": ver})
+					}).Style(s.TextColor(theme.InfoBannerText), s.FontSize(12), s.Grow(1), s.Width(s.Fill))
+				})
+				ui.Show(func() bool {
+					return m.UpdateAvail != nil && m.UpdateAvail.Get() != "" &&
+						(m.UpdateDownloading == nil || !m.UpdateDownloading.Get()) &&
+						(m.UpdateReady == nil || m.UpdateReady.Get() == "") &&
+						(m.UpdateErr == nil || m.UpdateErr.Get() == "")
+				}, func() {
+					ui.Text(func() string {
+						return i18n.Tf("updater_bannerAvailable", map[string]any{"version": m.UpdateAvail.Get()})
+					}).Style(s.TextColor(theme.InfoBannerText), s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1), s.Width(s.Fill))
+					ui.Button(func() string { return i18n.T("updater_installBtn") }).Style(s.Padding(2, 10), s.FontSize(11)).OnClick(func() {
+						m.InstallPendingUpdate()
+					})
+				})
+				ui.Button(func() string { return i18n.T("common_dismiss") }).Style(s.Padding(1, 6), s.FontSize(11)).OnClick(func() {
+					m.DismissUpdateBanner()
+				})
+			})
+		})
+
 		ui.Show(func() bool { return m.SnapshotWarning.Get() != "" }, func() {
 			ui.Row().Role(ui.RoleAlert).Style(
 				s.Width(s.Fill),
@@ -1226,6 +1299,103 @@ func (m *Model) JumpToConflict(dir int) {
 			m.SelectedCommitID.Set(rows[idx].CommitID)
 			return
 		}
+	}
+}
+
+// CheckForUpdates queries the configured updater.Manager if enabled.
+func (m *Model) CheckForUpdates(manual bool) {
+	if m == nil || m.Updater == nil || !m.Updater.Enabled() {
+		return
+	}
+	if manual && m.UpdateErr != nil {
+		m.UpdateErr.Set("")
+	}
+	m.Updater.CheckAsync(m.ctx, manual, func(up *updater.AvailableUpdate, err error) {
+		m.dispatch(func() {
+			if err != nil {
+				if manual && m.UpdateErr != nil {
+					m.UpdateErr.Set(i18n.TfPeek("updater_checkFailed", map[string]any{"error": err.Error()}))
+				}
+				return
+			}
+			if m.UpdateErr != nil {
+				m.UpdateErr.Set("")
+			}
+			if up == nil {
+				if manual && m.Toasts != nil {
+					m.Toasts.Push(i18n.TPeek("updater_upToDate"), toast.SeverityInfo, "", nil)
+				}
+				return
+			}
+			m.pendingUpdateMu.Lock()
+			m.pendingUpdate = up
+			m.pendingUpdateMu.Unlock()
+			if m.UpdateAvail != nil {
+				m.UpdateAvail.Set(up.Version)
+			}
+		})
+	})
+}
+
+// InstallPendingUpdate downloads, verifies, and applies the staged update archive.
+func (m *Model) InstallPendingUpdate() {
+	if m == nil || m.Updater == nil || !m.Updater.Enabled() {
+		return
+	}
+	m.pendingUpdateMu.Lock()
+	up := m.pendingUpdate
+	m.pendingUpdateMu.Unlock()
+	if up == nil || up.Install == nil {
+		return
+	}
+	if m.UpdateErr != nil {
+		m.UpdateErr.Set("")
+	}
+	if m.UpdateDownloading != nil {
+		m.UpdateDownloading.Set(true)
+	}
+	go func() {
+		err := up.Install(m.ctx, nil)
+		m.dispatch(func() {
+			if m.UpdateDownloading != nil {
+				m.UpdateDownloading.Set(false)
+			}
+			if err != nil {
+				if m.UpdateErr != nil {
+					m.UpdateErr.Set(i18n.TfPeek("updater_installFailed", map[string]any{"error": err.Error()}))
+				}
+				return
+			}
+			if m.UpdateAvail != nil {
+				m.UpdateAvail.Set("")
+			}
+			if m.UpdateReady != nil {
+				m.UpdateReady.Set(up.Version)
+			}
+		})
+	}()
+}
+
+// DismissUpdateBanner hides any active update notification or error banner.
+func (m *Model) DismissUpdateBanner() {
+	if m == nil {
+		return
+	}
+	if m.UpdateAvail != nil {
+		m.UpdateAvail.Set("")
+	}
+	if m.UpdateReady != nil {
+		m.UpdateReady.Set("")
+	}
+	if m.UpdateErr != nil {
+		m.UpdateErr.Set("")
+	}
+}
+
+// RelaunchApp relaunches jj-cliente to apply an installed update.
+func (m *Model) RelaunchApp() {
+	if m != nil && m.Updater != nil {
+		m.Updater.Relaunch()
 	}
 }
 
@@ -3270,6 +3440,14 @@ func (m *Model) paletteItems() []command.Item {
 		{ID: "settings", Title: t("palette_settings"), Keywords: "settings preferences keymap theme", Shortcut: km.Global(keymap.ActionGlobalSettings), Disabled: m.OnOpenSettings == nil},
 	}
 
+	if m.Updater != nil && m.Updater.Enabled() {
+		items = append(items, command.Item{
+			ID:       "check-updates",
+			Title:    t("updater_paletteCheck"),
+			Keywords: "update upgrade release check version",
+		})
+	}
+
 	presets := logview.Presets
 	if m.RevsetPresets != nil {
 		presets = m.RevsetPresets.Get()
@@ -3385,6 +3563,8 @@ func (m *Model) runCommand(id string) {
 		if m.OnOpenSettings != nil {
 			m.OnOpenSettings()
 		}
+	case "check-updates":
+		m.CheckForUpdates(true)
 	case "git-fetch":
 		m.OpenFetch()
 	case "git-push":

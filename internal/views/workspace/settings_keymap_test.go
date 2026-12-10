@@ -1,8 +1,16 @@
 package workspace_test
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,6 +25,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/keymap"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
+	"github.com/M1n-74316D65/jj-cliente/internal/updater"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/workspace"
 )
 
@@ -242,4 +251,109 @@ func TestWorkspace_ReloadPreferencesKeymapRebindingAndSettingsPalette(t *testing
 			t.Fatalf("unexpected untracked signal read in jj-cliente code: %s", u)
 		}
 	}
+}
+
+func TestWorkspace_UpdaterMenuGatingAndBanner(t *testing.T) {
+	t.Cleanup(func() { i18n.SetLocale(i18n.LangEnglish) })
+	i18n.SetLocale(i18n.LangEnglish)
+
+	r := &fakejj.Runner{
+		OnStream: func(_ context.Context, fn jj.StreamFunc, _ ...string) (jj.Result, error) {
+			_ = fn([]byte(encodeTestLogLine("◆  ", jj.CommitNode{
+				CommitID:  jj.RootCommitID,
+				ChangeID:  jj.RootCommitID,
+				Immutable: true,
+				Root:      true,
+			})))
+			return jj.Result{}, nil
+		},
+		OnRead: func(_ context.Context, _ ...string) (jj.Result, error) {
+			return jj.Result{Stdout: []byte("op1\n")}, nil
+		},
+	}
+
+	// 1. Disabled MyGoBackend hides "Check for Updates…" from palette.
+	svc1 := repo.NewService(repo.ServiceOptions{
+		Layout:  jj.WorkspaceLayout{WorkspaceRoot: "/tmp/ws-upd-disabled", RepoDir: "/tmp/ws-upd-disabled/.jj/repo"},
+		Version: jj.Version{Major: 0, Minor: 48, Patch: 0},
+		Runner:  r,
+	})
+	t.Cleanup(svc1.Close)
+	prefs1 := app.NewAppPrefs(app.NewMemoryPrefsStore())
+	mDisabled := workspace.NewModel(svc1, prefs1, nil)
+	mDisabled.Updater = updater.NewManager(prefs1, updater.NewMyGoBackend(nil))
+
+	tt1 := ui.NewTester(func() { mDisabled.View() }, 1200, 760)
+	t.Cleanup(tt1.Close)
+	waitWS(t, tt1, "workspace ready (updater disabled)", func() bool { return tt1.HasText("Refresh") })
+	mDisabled.Palette.Open.Set(true)
+	waitWS(t, tt1, "palette open", func() bool { return tt1.HasText("Command Palette") })
+	tt1.Type("Check for Updates")
+	tt1.Frame()
+	if tt1.HasText("Check for Updates…") {
+		t.Fatalf("expected Check for Updates hidden when Updater.Enabled() == false")
+	}
+
+	// 2. Enabled LocalVerifierBackend exposes palette action and renders banner on check.
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	payload := []byte("new-jj-cliente")
+	_ = tw.WriteHeader(&tar.Header{Name: "jj-cliente", Mode: 0o755, Size: int64(len(payload))})
+	_, _ = tw.Write(payload)
+	_ = tw.Close()
+	_ = gw.Close()
+	sum := sha256.Sum256(buf.Bytes())
+	sig := updater.SignDigest(priv, sum[:])
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/v2.tar.gz" {
+			_, _ = w.Write(buf.Bytes())
+			return
+		}
+		_ = json.NewEncoder(w).Encode(updater.Manifest{
+			Version:   "0.2.0",
+			URL:       srv.URL + "/v2.tar.gz",
+			Size:      int64(buf.Len()),
+			Signature: sig,
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	svc2 := repo.NewService(repo.ServiceOptions{
+		Layout:  jj.WorkspaceLayout{WorkspaceRoot: "/tmp/ws-upd-enabled", RepoDir: "/tmp/ws-upd-enabled/.jj/repo"},
+		Version: jj.Version{Major: 0, Minor: 48, Patch: 0},
+		Runner:  r,
+	})
+	t.Cleanup(svc2.Close)
+	prefs2 := app.NewAppPrefs(app.NewMemoryPrefsStore())
+	mEnabled := workspace.NewModel(svc2, prefs2, nil)
+	mEnabled.Updater = updater.NewManager(prefs2, &updater.LocalVerifierBackend{
+		IsEnabled:      true,
+		CurrentVersion: "0.1.0",
+		PublicKey:      pub,
+		Source:         &updater.GitHubReleaseSource{BaseURL: srv.URL, AllowLoopbackHTTP: true},
+		InstallDir:     t.TempDir(),
+	})
+
+	tt2 := ui.NewTester(func() { mEnabled.View() }, 1200, 760)
+	t.Cleanup(tt2.Close)
+	waitWS(t, tt2, "workspace ready (updater enabled)", func() bool { return tt2.HasText("Refresh") })
+	mEnabled.Palette.Open.Set(true)
+	waitWS(t, tt2, "palette open", func() bool { return tt2.HasText("Command Palette") })
+	tt2.Type("Check for Updates")
+	waitWS(t, tt2, "palette lists Check for Updates", func() bool {
+		return tt2.HasText("Check for Updates…")
+	})
+	if err := tt2.Click("Check for Updates…"); err != nil {
+		t.Fatalf("Click Check for Updates…: %v", err)
+	}
+	waitWS(t, tt2, "update available banner displayed", func() bool {
+		return tt2.HasText("Update 0.2.0 is available.") && tt2.HasText("Install Update")
+	})
 }

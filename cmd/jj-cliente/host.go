@@ -15,6 +15,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
+	"github.com/M1n-74316D65/jj-cliente/internal/updater"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/settings"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/start"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/trust"
@@ -36,6 +37,7 @@ type mygoHost struct {
 
 	mu            sync.Mutex
 	cfg           guiLaunchConfig
+	updater       *updater.Manager
 	startModel    *start.Model
 	repoModels    map[string]*workspace.Model
 	settingsWin   *mygo.Window
@@ -313,11 +315,17 @@ func (h *mygoHost) OpenRepoWindow(mgr *app.WindowManager, key string, layout jj.
 	}
 
 	h.mu.Lock()
+	if h.updater == nil {
+		h.updater = updater.NewManager(mgr.Prefs(), updater.NewMyGoBackend(&updater.GitHubReleaseSource{}))
+	}
+	upMgr := h.updater
 	if h.repoModels == nil {
 		h.repoModels = make(map[string]*workspace.Model)
 	}
 	h.repoModels[key] = wsModel
 	h.mu.Unlock()
+	wsModel.Updater = upMgr
+	wsModel.CheckForUpdates(false)
 
 	win = mygo.NewWindow(mygo.WindowOptions{
 		Title:     repoWindowTitle(layout),

@@ -512,6 +512,16 @@
   "keymap_log_bookmark": "Crear / mover marcador",
   "keymap_log_nextConflict": "Siguiente revisión en conflicto",
   "keymap_log_prevConflict": "Revisión anterior en conflicto",
-  "keymap_log_resolve": "Resolver conflictos"
+  "keymap_log_resolve": "Resolver conflictos",
+
+  "updater_paletteCheck": "Buscar actualizaciones…",
+  "updater_bannerAvailable": "Actualización {version} disponible.",
+  "updater_installBtn": "Instalar actualización",
+  "updater_installing": "Descargando e instalando actualización {version}…",
+  "updater_ready": "Actualización {version} instalada. Reinicia para aplicar.",
+  "updater_relaunchBtn": "Reiniciar",
+  "updater_upToDate": "jj-cliente está actualizado.",
+  "updater_checkFailed": "Error al buscar actualizaciones: {error}",
+  "updater_installFailed": "Error al instalar la actualización: {error}"
 }
 

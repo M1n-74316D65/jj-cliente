@@ -805,6 +805,41 @@
   "keymap_log_bookmark": "Create / Move Bookmark",
   "keymap_log_nextConflict": "Next Conflicted Revision",
   "keymap_log_prevConflict": "Previous Conflicted Revision",
-  "keymap_log_resolve": "Resolve Conflicts"
+  "keymap_log_resolve": "Resolve Conflicts",
+
+  "updater_paletteCheck": "Check for Updates…",
+  "updater_bannerAvailable": "Update {version} is available.",
+  "@updater_bannerAvailable": {
+    "placeholders": {
+      "version": {"type": "String"}
+    }
+  },
+  "updater_installBtn": "Install Update",
+  "updater_installing": "Downloading and installing update {version}…",
+  "@updater_installing": {
+    "placeholders": {
+      "version": {"type": "String"}
+    }
+  },
+  "updater_ready": "Update {version} installed. Relaunch to apply.",
+  "@updater_ready": {
+    "placeholders": {
+      "version": {"type": "String"}
+    }
+  },
+  "updater_relaunchBtn": "Relaunch",
+  "updater_upToDate": "jj-cliente is up to date.",
+  "updater_checkFailed": "Update check failed: {error}",
+  "@updater_checkFailed": {
+    "placeholders": {
+      "error": {"type": "String"}
+    }
+  },
+  "updater_installFailed": "Update install failed: {error}",
+  "@updater_installFailed": {
+    "placeholders": {
+      "error": {"type": "String"}
+    }
+  }
 }
 
