@@ -65,15 +65,26 @@ jobs:
             fi
           done
 
+      - name: Check macOS signing credentials
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+        run: |
+          if [ -n "$APPLE_ID" ]; then
+            echo "HAS_APPLE_SIGNING=true" >> "$GITHUB_ENV"
+          else
+            echo "HAS_APPLE_SIGNING=false" >> "$GITHUB_ENV"
+          fi
+
       - name: Build unsigned universal macOS .app and .dmg
-        if: ${{ secrets.APPLE_ID == '' }}
+        if: env.HAS_APPLE_SIGNING != 'true'
         shell: bash
         run: |
           set -euo pipefail
           CGO_ENABLED=0 go tool mygo build -platform darwin/universal -max-size 40 -skip-notarize -sign - -version "$PKG_VERSION" .
 
       - name: Sign & notarize universal macOS .app and .dmg (optional)
-        if: ${{ secrets.APPLE_ID != '' }}
+        if: env.HAS_APPLE_SIGNING == 'true'
         shell: bash
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -172,8 +183,19 @@ jobs:
           & go tool mygo build -platform "windows/$arch" -max-size 20 -version "$ver" .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Check Windows signing credentials
+        shell: pwsh
+        env:
+          WINDOWS_CERT: ${{ secrets.WINDOWS_CERT }}
+        run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT)) {
+            Add-Content -Path $env:GITHUB_ENV -Value "HAS_WINDOWS_SIGNING=true"
+          } else {
+            Add-Content -Path $env:GITHUB_ENV -Value "HAS_WINDOWS_SIGNING=false"
+          }
+
       - name: Sign Windows binaries (optional)
-        if: ${{ secrets.WINDOWS_CERT != '' }}
+        if: env.HAS_WINDOWS_SIGNING == 'true'
         shell: pwsh
         env:
           TARGET_ARCH: ${{ matrix.arch }}
