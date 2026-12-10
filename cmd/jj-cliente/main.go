@@ -14,6 +14,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
 	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
+	"github.com/M1n-74316D65/jj-cliente/internal/jjdl"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 )
 
@@ -219,6 +220,15 @@ func runMyGoWindow(cfg guiLaunchConfig, stderr io.Writer) (exitCode int) {
 			cfg.JJVersion = jjVer
 			cfg.JJOK = true
 			cfg.JJStatus = jjStatus
+		}
+	} else if !cfg.JJOK {
+		if dlBin := jjdl.DefaultBinaryPath(); dlBin != "" {
+			if jjBin, jjVer, jjOK, jjStatus := resolveJJBinary(dlBin, cfg.UserPATH); jjOK {
+				cfg.JJBin = jjBin
+				cfg.JJVersion = jjVer
+				cfg.JJOK = true
+				cfg.JJStatus = jjStatus
+			}
 		}
 	}
 	userCfgRoot := jj.DefaultUserConfigRoot(cfg.Env)

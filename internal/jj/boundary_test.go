@@ -13,6 +13,7 @@ func TestZeroMyGoBoundary(t *testing.T) {
 		"github.com/M1n-74316D65/jj-cliente/internal/graph",
 		"github.com/M1n-74316D65/jj-cliente/internal/bridge",
 		"github.com/M1n-74316D65/jj-cliente/internal/conflicts",
+		"github.com/M1n-74316D65/jj-cliente/internal/jjdl",
 	}
 	baseEnv := filterEnvKeys(os.Environ(), "GOOS", "CGO_ENABLED")
 	for _, goos := range []string{"linux", "darwin", "windows"} {

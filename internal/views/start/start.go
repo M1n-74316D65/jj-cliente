@@ -24,6 +24,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
 	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
+	"github.com/M1n-74316D65/jj-cliente/internal/jjdl"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/askpass"
@@ -36,6 +37,10 @@ const maxCloneLogLines = 200
 type Model struct {
 	JJStatus       string
 	JJOK           bool
+	JJStatusSig    *ui.Signal[string]
+	JJOKSig        *ui.Signal[bool]
+	DownloadingJJ  *ui.Signal[bool]
+	DownloadJJErr  *ui.Signal[string]
 	JJBin          string
 	GitBin         string
 	AskpassBin     string
@@ -64,6 +69,7 @@ type Model struct {
 	OnOpenPath     func(path string)
 	OnRemoveRecent func(path string)
 	OnOpenSettings func()
+	OnDownloadJJ   func(ctx context.Context, onDone func(jjBin, jjStatus string, jjOK bool, err error))
 
 	postMu      sync.RWMutex
 	dispatchFn  func(func())
@@ -82,6 +88,10 @@ func NewModel(jjStatus string, jjOK bool, recents []string, picker app.FolderPic
 	m := &Model{
 		JJStatus:      jjStatus,
 		JJOK:          jjOK,
+		JJStatusSig:   ui.NewSignal(jjStatus),
+		JJOKSig:       ui.NewSignal(jjOK),
+		DownloadingJJ: ui.NewSignal(false),
+		DownloadJJErr: ui.NewSignal(""),
 		Recents:       ui.NewSignalFunc(append([]string(nil), recents...), nil),
 		PathInput:     ui.NewSignal(""),
 		ErrMsg:        ui.NewSignal(""),
@@ -127,6 +137,93 @@ func (m *Model) post(fn func()) {
 		return
 	}
 	fn()
+}
+
+func (m *Model) jjOK() bool {
+	if m != nil && m.JJOKSig != nil {
+		return m.JJOKSig.Get()
+	}
+	return m != nil && m.JJOK
+}
+
+func (m *Model) jjOKPeek() bool {
+	if m != nil && m.JJOKSig != nil {
+		return m.JJOKSig.Peek()
+	}
+	return m != nil && m.JJOK
+}
+
+func (m *Model) jjStatus() string {
+	if m != nil && m.JJStatusSig != nil {
+		return m.JJStatusSig.Get()
+	}
+	if m == nil {
+		return ""
+	}
+	return m.JJStatus
+}
+
+func (m *Model) applyJJStatus(jjBin, jjStatus string, jjOK bool) {
+	m.JJBin = jjBin
+	m.JJStatus = jjStatus
+	m.JJOK = jjOK
+	if m.JJStatusSig != nil {
+		m.JJStatusSig.Set(jjStatus)
+	}
+	if m.JJOKSig != nil {
+		m.JJOKSig.Set(jjOK)
+	}
+	if jjOK && m.DownloadJJErr != nil {
+		m.DownloadJJErr.Set("")
+	}
+}
+
+// SetJJStatus updates the Start Screen's detected jj binary and status reactively.
+func (m *Model) SetJJStatus(jjBin, jjStatus string, jjOK bool) {
+	if m == nil {
+		return
+	}
+	m.post(func() {
+		m.applyJJStatus(jjBin, jjStatus, jjOK)
+	})
+}
+
+// StartDownloadJJ invokes OnDownloadJJ and updates reactive download & JJ status signals.
+func (m *Model) StartDownloadJJ() {
+	if m == nil || m.OnDownloadJJ == nil {
+		return
+	}
+	if m.DownloadingJJ != nil && m.DownloadingJJ.Peek() {
+		return
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	dlCtx := m.ctx
+	m.mu.Unlock()
+
+	if m.DownloadJJErr != nil {
+		m.DownloadJJErr.Set("")
+	}
+	if m.DownloadingJJ != nil {
+		m.DownloadingJJ.Set(true)
+	}
+	m.OnDownloadJJ(dlCtx, func(jjBin, jjStatus string, jjOK bool, err error) {
+		m.post(func() {
+			if m.DownloadingJJ != nil {
+				m.DownloadingJJ.Set(false)
+			}
+			if err != nil {
+				if m.DownloadJJErr != nil {
+					m.DownloadJJErr.Set(i18n.TfPeek("start_downloadJJFailed", map[string]any{"error": err.Error()}))
+				}
+				return
+			}
+			m.applyJJStatus(jjBin, jjStatus, jjOK)
+		})
+	})
 }
 
 // Close cancels active clone/init operations and releases Askpass and bridge resources.
@@ -263,7 +360,7 @@ func (m *Model) StartClone() {
 	if m == nil || m.CloneRunning.Peek() {
 		return
 	}
-	if !m.JJOK {
+	if !m.jjOKPeek() {
 		m.CloneErr.Set("jj >= 0.48.0 is required on your PATH to clone repositories.")
 		return
 	}
@@ -410,7 +507,7 @@ func (m *Model) StartInit() {
 	if m == nil || m.InitRunning.Peek() {
 		return
 	}
-	if !m.JJOK {
+	if !m.jjOKPeek() {
 		m.InitErr.Set("jj >= 0.48.0 is required on your PATH to initialize repositories.")
 		return
 	}
@@ -545,17 +642,21 @@ func View(m *Model) {
 						ui.Text("jj-cliente").Style(s.FontSize(24), s.FontWeight(s.Bold))
 						ui.Text(i18n.TPeek("start_subtitle")).Style(theme.MutedSmall)
 					})
-					statusBG := theme.BadgeLocalBMBG
-					statusFG := theme.BadgeLocalBMText
-					if !m.JJOK {
-						statusBG = theme.BadgeConflictBG
-						statusFG = theme.BadgeConflictText
-					}
-					ui.Text(m.JJStatus).Style(theme.Pill(statusBG, statusFG), theme.MonoSmall)
+					ui.Dynamic(func() {
+						statusBG := theme.BadgeLocalBMBG
+						statusFG := theme.BadgeLocalBMText
+						if !m.jjOK() {
+							statusBG = theme.BadgeConflictBG
+							statusFG = theme.BadgeConflictText
+						}
+						ui.Text(m.jjStatus()).Style(theme.Pill(statusBG, statusFG), theme.MonoSmall)
+					})
 				})
 
-				if !m.JJOK {
+				ui.Show(func() bool { return !m.jjOK() }, func() {
 					ui.Column().Role(ui.RoleAlert).Style(
+						s.Width(s.Fill),
+						s.Gap(8),
 						s.Padding(10),
 						s.Background(theme.DangerBannerBG),
 						s.BorderWidth(1),
@@ -564,8 +665,29 @@ func View(m *Model) {
 					).Children(func() {
 						ui.Text(i18n.TPeek("start_jjMissingBanner")).
 							Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
+						if m.OnDownloadJJ != nil {
+							ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+								ui.Button(func() string {
+									if m.DownloadingJJ != nil && m.DownloadingJJ.Get() {
+										return i18n.TfPeek("start_downloadingJJ", map[string]any{"version": jjdl.PinnedVersion})
+									}
+									return i18n.TfPeek("start_downloadJJBtn", map[string]any{"version": jjdl.PinnedVersion})
+								}).Style(
+									s.Background(s.Palette.Accent),
+									s.TextColor(s.Palette.AccentText),
+								).Disabled(func() bool {
+									return m.DownloadingJJ != nil && m.DownloadingJJ.Get()
+								}).OnClick(func() {
+									m.StartDownloadJJ()
+								})
+							})
+						}
+						ui.Show(func() bool { return m.DownloadJJErr != nil && m.DownloadJJErr.Get() != "" }, func() {
+							ui.Text(func() string { return m.DownloadJJErr.Get() }).
+								Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
+						})
 					})
-				}
+				})
 
 				ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 					ui.Button(i18n.TPeek("start_openRepoBtn")).Style(
@@ -735,7 +857,7 @@ func View(m *Model) {
 								s.Background(s.Palette.Accent),
 								s.TextColor(s.Palette.AccentText),
 							).Disabled(func() bool {
-								return !m.JJOK || m.CloneRunning.Get()
+								return !m.jjOK() || m.CloneRunning.Get()
 							}).OnClick(func() {
 								m.StartClone()
 							})
@@ -825,7 +947,7 @@ func View(m *Model) {
 						s.Background(s.Palette.Accent),
 						s.TextColor(s.Palette.AccentText),
 					).Disabled(func() bool {
-						return !m.JJOK || m.InitRunning.Get()
+						return !m.jjOK() || m.InitRunning.Get()
 					}).OnClick(func() {
 						m.StartInit()
 					})

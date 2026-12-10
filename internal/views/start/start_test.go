@@ -3,6 +3,7 @@ package start_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/app"
 	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
+	"github.com/M1n-74316D65/jj-cliente/internal/jjdl"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/askpass"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/start"
 )
@@ -319,5 +321,55 @@ func TestStartScreen_InitFlowGitDetection(t *testing.T) {
 	}
 	if u := tt.Untracked(); len(u) != 0 {
 		t.Fatalf("untracked UI elements in init test: %v", u)
+	}
+}
+
+func TestStartScreen_DownloadJJFlow(t *testing.T) {
+	m := start.NewModel("jj not found", false, nil, &app.FakeFolderPicker{})
+	m.AskpassState.SetStore(askpass.NewFallbackStore(askpass.NewMemorySecretStore()))
+	t.Cleanup(m.Close)
+
+	attempt := 0
+	m.OnDownloadJJ = func(ctx context.Context, onDone func(jjBin, jjStatus string, jjOK bool, err error)) {
+		attempt++
+		cur := attempt
+		go func() {
+			if ctx == nil {
+				onDone("", "", false, errors.New("nil context"))
+				return
+			}
+			if cur == 1 {
+				onDone("", "", false, jjdl.ErrChecksumMismatch)
+				return
+			}
+			onDone("/tmp/downloaded/jj", "jj 0.48.0", true, nil)
+		}()
+	}
+
+	tt := ui.NewTester(func() { start.View(m) }, 920, 680)
+	t.Cleanup(tt.Close)
+
+	if !tt.HasText("Download jj 0.48.0…") {
+		t.Fatalf("expected Download jj 0.48.0 button when jj is missing; texts=%q", tt.Texts())
+	}
+
+	// First click simulates checksum failure: error banner appears, jj remains unavailable.
+	if err := tt.Click("Download jj 0.48.0…"); err != nil {
+		t.Fatalf("Click Download jj (attempt 1): %v", err)
+	}
+	waitStartUI(t, tt, "download failure banner shown", func() bool {
+		return !m.DownloadingJJ.Peek() && strings.Contains(m.DownloadJJErr.Peek(), "checksum") && tt.HasText("checksum")
+	})
+
+	// Second click succeeds and reactively hides the missing banner & updates the status pill.
+	if err := tt.Click("Download jj 0.48.0…"); err != nil {
+		t.Fatalf("Click Download jj (attempt 2): %v", err)
+	}
+	waitStartUI(t, tt, "jj becomes available after verified download", func() bool {
+		return m.JJOKSig.Peek() && m.JJBin == "/tmp/downloaded/jj" && tt.HasExactText("jj 0.48.0") && !tt.HasText("Download jj 0.48.0")
+	})
+
+	if u := tt.Untracked(); len(u) != 0 {
+		t.Fatalf("untracked UI elements in download jj test: %v", u)
 	}
 }

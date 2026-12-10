@@ -18,6 +18,24 @@
 
   "start_subtitle": "Native Jujutsu GUI",
   "start_jjMissingBanner": "jj >= 0.48.0 is required on your PATH to browse repositories.",
+  "start_downloadJJBtn": "Download jj {version}…",
+  "@start_downloadJJBtn": {
+    "placeholders": {
+      "version": {"type": "String"}
+    }
+  },
+  "start_downloadingJJ": "Downloading jj {version}…",
+  "@start_downloadingJJ": {
+    "placeholders": {
+      "version": {"type": "String"}
+    }
+  },
+  "start_downloadJJFailed": "Download failed: {error}",
+  "@start_downloadJJFailed": {
+    "placeholders": {
+      "error": {"type": "String"}
+    }
+  },
   "start_openRepoBtn": "Open Repository…",
   "start_cloneRepoBtn": "Clone Repository…",
   "start_initRepoBtn": "Initialize Repository…",

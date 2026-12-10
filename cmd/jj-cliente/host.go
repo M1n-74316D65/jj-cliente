@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -14,6 +17,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/app"
 	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
+	"github.com/M1n-74316D65/jj-cliente/internal/jjdl"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/updater"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/settings"
@@ -85,15 +89,16 @@ func (h *mygoHost) OpenSettings(mgr *app.WindowManager) {
 			jjBin, jjVer, jjOK, jjStatus := resolveJJBinary(mgr.Prefs().JJPath(), userPATH)
 
 			h.mu.Lock()
+			var startToUpdate *start.Model
+			updateStart := false
 			if jjOK || strings.TrimSpace(mgr.Prefs().JJPath()) == "" {
 				h.cfg.JJBin = jjBin
 				h.cfg.JJVersion = jjVer
 				h.cfg.JJOK = jjOK
 				h.cfg.JJStatus = jjStatus
 				if h.startModel != nil {
-					h.startModel.JJBin = jjBin
-					h.startModel.JJOK = jjOK
-					h.startModel.JJStatus = jjStatus
+					startToUpdate = h.startModel
+					updateStart = true
 				}
 			}
 			openRepos := make([]*workspace.Model, 0, len(h.repoModels))
@@ -103,6 +108,10 @@ func (h *mygoHost) OpenSettings(mgr *app.WindowManager) {
 				}
 			}
 			h.mu.Unlock()
+
+			if updateStart && startToUpdate != nil {
+				startToUpdate.SetJJStatus(jjBin, jjStatus, jjOK)
+			}
 
 			for _, ws := range openRepos {
 				model := ws
@@ -156,6 +165,50 @@ func (h *mygoHost) OpenStartScreen(mgr *app.WindowManager) app.WindowHandle {
 	}
 	m.OnOpenSettings = func() {
 		h.OpenSettings(mgr)
+	}
+	m.OnDownloadJJ = func(ctx context.Context, onDone func(jjBin, jjStatus string, jjOK bool, err error)) {
+		h.mu.Lock()
+		userPATH := h.cfg.UserPATH
+		h.mu.Unlock()
+		go func() {
+			pin, err := jjdl.LookupPin(runtime.GOOS, runtime.GOARCH)
+			if err != nil {
+				onDone("", "", false, err)
+				return
+			}
+			installDir, err := jjdl.DefaultInstallDir()
+			if err != nil {
+				onDone("", "", false, err)
+				return
+			}
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			dlCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+			defer cancel()
+
+			res, err := jjdl.Download(dlCtx, jjdl.Options{
+				Pin:        pin,
+				InstallDir: installDir,
+			})
+			if err != nil {
+				onDone("", "", false, err)
+				return
+			}
+			jjBin, jjVer, jjOK, jjStatus := resolveJJBinary(res.BinaryPath, userPATH)
+			if !jjOK {
+				onDone("", "", false, errors.New(jjStatus))
+				return
+			}
+			_ = mgr.Prefs().SetJJPath(jjBin)
+			h.mu.Lock()
+			h.cfg.JJBin = jjBin
+			h.cfg.JJVersion = jjVer
+			h.cfg.JJOK = true
+			h.cfg.JJStatus = jjStatus
+			h.mu.Unlock()
+			onDone(jjBin, jjStatus, true, nil)
+		}()
 	}
 	m.Trust = trust.NewState(func(rep jj.TrustReport) {
 		dec := mgr.OpenRepo(rep.CanonicalRoot, true)

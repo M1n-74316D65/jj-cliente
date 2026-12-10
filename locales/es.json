@@ -18,6 +18,9 @@
 
   "start_subtitle": "Interfaz nativa para Jujutsu",
   "start_jjMissingBanner": "Se requiere jj >= 0.48.0 en tu PATH para explorar repositorios.",
+  "start_downloadJJBtn": "Descargar jj {version}…",
+  "start_downloadingJJ": "Descargando jj {version}…",
+  "start_downloadJJFailed": "Error al descargar jj: {error}",
   "start_openRepoBtn": "Abrir repositorio…",
   "start_cloneRepoBtn": "Clonar repositorio…",
   "start_initRepoBtn": "Inicializar repositorio…",
