@@ -20,6 +20,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/jjdl"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/updater"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/crashreport"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/settings"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/start"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/trust"
@@ -42,16 +43,18 @@ type mygoHost struct {
 	mu            sync.Mutex
 	cfg           guiLaunchConfig
 	updater       *updater.Manager
+	crashState    *crashreport.State
 	startModel    *start.Model
 	repoModels    map[string]*workspace.Model
 	settingsWin   *mygo.Window
 	settingsState *settings.State
 }
 
-func newMyGoHost(cfg guiLaunchConfig, userConfigRoot string) *mygoHost {
+func newMyGoHost(cfg guiLaunchConfig, userConfigRoot string, crashState *crashreport.State) *mygoHost {
 	return &mygoHost{
 		cfg:            cfg,
 		userConfigRoot: userConfigRoot,
+		crashState:     crashState,
 		repoModels:     make(map[string]*workspace.Model),
 	}
 }
@@ -156,6 +159,9 @@ func (h *mygoHost) OpenSettings(mgr *app.WindowManager) {
 
 func (h *mygoHost) OpenStartScreen(mgr *app.WindowManager) app.WindowHandle {
 	m := newStartViewModel(h.snapshotCfg(), mgr.Prefs().RecentRepos(), app.NativeFolderPicker{})
+	h.mu.Lock()
+	m.CrashReport = h.crashState
+	h.mu.Unlock()
 	m.OnOpenPath = func(p string) {
 		h.RequestOpenRepo(mgr, p)
 	}
@@ -372,11 +378,13 @@ func (h *mygoHost) OpenRepoWindow(mgr *app.WindowManager, key string, layout jj.
 		h.updater = updater.NewManager(mgr.Prefs(), updater.NewMyGoBackend(&updater.GitHubReleaseSource{}))
 	}
 	upMgr := h.updater
+	crashSt := h.crashState
 	if h.repoModels == nil {
 		h.repoModels = make(map[string]*workspace.Model)
 	}
 	h.repoModels[key] = wsModel
 	h.mu.Unlock()
+	wsModel.CrashReport = crashSt
 	wsModel.Updater = upMgr
 	wsModel.CheckForUpdates(false)
 

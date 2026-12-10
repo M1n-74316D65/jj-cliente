@@ -33,6 +33,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/views/askpass"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/bookmarks"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/cmdlog"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/crashreport"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/describe"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/details"
 	diffview "github.com/M1n-74316D65/jj-cliente/internal/views/diff"
@@ -116,6 +117,7 @@ type Model struct {
 	RebaseState     *rebase.State
 	RemotesState    *remotes.State
 	AskpassState    *askpass.State
+	CrashReport     *crashreport.State
 	OpLogState      *oplog.State
 	DiffState       *diffview.State
 	EvologState     *evolog.State
@@ -1031,6 +1033,7 @@ func (m *Model) View() {
 	mergeeditor.View(m.MergeEditor)
 	remotes.View(m.RemotesState)
 	askpass.View(m.AskpassState)
+	crashreport.View(m.CrashReport)
 	command.Palette(m.Palette, m.paletteItems, m.runCommand)
 	ui.DynamicOn(i18n.Locale.Get, func(string) {
 		cancelLbl := i18n.TPeek("common_cancel")

@@ -858,6 +858,13 @@
     "placeholders": {
       "error": {"type": "String"}
     }
-  }
+  },
+
+  "crash_title": "jj-cliente closed unexpectedly",
+  "crash_desc": "A previous session ended unexpectedly and saved a redacted crash log locally. Nothing has been sent over the network.",
+  "crash_viewBtn": "View",
+  "crash_hideBtn": "Hide",
+  "crash_emptyLog": "(empty crash log)",
+  "crash_openIssueBtn": "Open GitHub Issue"
 }
 

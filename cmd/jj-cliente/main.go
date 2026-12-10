@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/jjdl"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/crashreport"
 )
 
 const (
@@ -197,7 +199,7 @@ func sanitizeProcessEnvForGUI(userPATH string) {
 func runMyGoWindow(cfg guiLaunchConfig, stderr io.Writer) (exitCode int) {
 	defer func() {
 		if r := recover(); r != nil {
-			msg := fmt.Sprintf("jj-cliente panic: %v\n", r)
+			msg := fmt.Sprintf("jj-cliente panic: %v\n\n%s", r, debug.Stack())
 			redacted := app.RedactCrashOutput(msg)
 			_ = app.WriteCrashLog(app.DefaultCrashLogPath(), msg)
 			_, _ = fmt.Fprint(stderr, redacted)
@@ -232,7 +234,12 @@ func runMyGoWindow(cfg guiLaunchConfig, stderr io.Writer) (exitCode int) {
 		}
 	}
 	userCfgRoot := jj.DefaultUserConfigRoot(cfg.Env)
-	host := newMyGoHost(cfg, userCfgRoot)
+	crashPath := app.DefaultCrashLogPath()
+	var crashState *crashreport.State
+	if pendingCrash, err := app.ReadPendingCrashLog(crashPath); err == nil && pendingCrash != "" {
+		crashState = crashreport.NewState(crashPath, pendingCrash, appVersion)
+	}
+	host := newMyGoHost(cfg, userCfgRoot, crashState)
 	mgr := app.NewWindowManager(app.WindowManagerConfig{
 		Prefs:          prefs,
 		Host:           host,

@@ -525,6 +525,13 @@
   "updater_relaunchBtn": "Reiniciar",
   "updater_upToDate": "jj-cliente está actualizado.",
   "updater_checkFailed": "Error al buscar actualizaciones: {error}",
-  "updater_installFailed": "Error al instalar la actualización: {error}"
+  "updater_installFailed": "Error al instalar la actualización: {error}",
+
+  "crash_title": "jj-cliente se cerró inesperadamente",
+  "crash_desc": "Una sesión anterior terminó de forma inesperada y guardó un registro redactado localmente. No se ha enviado nada por la red.",
+  "crash_viewBtn": "Ver",
+  "crash_hideBtn": "Ocultar",
+  "crash_emptyLog": "(registro de fallos vacío)",
+  "crash_openIssueBtn": "Abrir issue en GitHub"
 }
 

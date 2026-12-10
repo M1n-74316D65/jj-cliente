@@ -28,6 +28,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/askpass"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/crashreport"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/trust"
 )
 
@@ -64,6 +65,7 @@ type Model struct {
 	InitErr        *ui.Signal[string]
 	AskpassState   *askpass.State
 	Trust          *trust.State
+	CrashReport    *crashreport.State
 	Picker         app.FolderPicker
 	ParentWin      *mygo.Window
 	OnOpenPath     func(path string)
@@ -961,5 +963,8 @@ func View(m *Model) {
 	}
 	if m.Trust != nil {
 		trust.Modal(m.Trust)
+	}
+	if m.CrashReport != nil {
+		crashreport.View(m.CrashReport)
 	}
 }

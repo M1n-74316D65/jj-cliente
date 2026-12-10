@@ -21,7 +21,7 @@ func assertNoRawI18nKeys(t *testing.T, texts []string) {
 		"log_", "details_", "describe_", "diff_", "bookmarks_",
 		"oplog_", "evolog_", "annotate_", "remotes_", "askpass_",
 		"rebase_", "divergence_", "hunkpicker_", "mergeeditor_",
-		"msgeditor_", "palette_",
+		"msgeditor_", "palette_", "crash_",
 	}
 	for _, txt := range texts {
 		for _, p := range prefixes {
