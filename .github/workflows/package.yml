@@ -383,6 +383,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
@@ -392,10 +393,11 @@ jobs:
             prerelease_flag+=(--prerelease)
           fi
 
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" "${dist}"/* --clobber
+          if gh release view "$TAG_NAME" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "${dist}"/* --repo "$GH_REPO" --clobber
           else
             gh release create "$TAG_NAME" "${dist}"/* \
+              --repo "$GH_REPO" \
               --verify-tag \
               --title "jj-cliente ${TAG_NAME}" \
               --generate-notes \
