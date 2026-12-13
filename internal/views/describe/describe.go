@@ -8,7 +8,9 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
+	"github.com/M1n-74316D65/jj-cliente/internal/icons"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
+	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 )
 
 // DraftEntry tracks an unsaved per-change description draft alongside the
@@ -32,6 +34,7 @@ type State struct {
 	ExternalConflict *ui.Signal[bool]
 	ExternalText     *ui.Signal[string]
 	ReadOnlyReason   *ui.Signal[string]
+	BeginnerHints    *ui.Signal[bool]
 
 	InputEl ui.Element
 
@@ -434,19 +437,22 @@ func View(st *State) {
 		ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
 			ui.Show(func() bool { return !st.CanEdit.Get() }, func() {
 				ui.Show(func() bool { return st.ReadOnlyReason.Get() != "" }, func() {
-					ui.Text(st.ReadOnlyReason).Style(
-						s.FontSize(11),
-						s.TextColor(s.Palette.TextMuted),
-					)
+					ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+						icons.XS(icons.Lock).Style(s.TextColor(theme.TextMuted))
+						ui.Text(st.ReadOnlyReason).Style(
+							s.FontSize(theme.TextXS),
+							s.TextColor(theme.TextMuted),
+						)
+					})
 				})
 				ui.Text(st.ReadOnlyDesc).Style(
-					s.FontSize(13),
-					s.Padding(6, 8),
-					s.Background(s.Palette.Background),
+					s.FontSize(theme.TextMD),
+					s.Padding(6, theme.Space2),
+					s.Background(theme.CanvasBG),
 					s.BorderWidth(1),
-					s.BorderColor(s.Palette.Border),
-					s.Radius(6),
-					s.MaxHeight(140),
+					s.BorderColor(theme.HairlineBorder),
+					s.Radius(theme.RadiusMD),
+					s.MaxHeight(120),
 					s.Overflow(s.Scroll),
 				).Selectable()
 			})
@@ -454,7 +460,7 @@ func View(st *State) {
 			ui.Show(st.CanEdit.Get, func() {
 				ui.DynamicOn(i18n.Locale.Get, func(string) {
 					ui.TextArea(st.DraftText).
-						Lines(3, 8).
+						Lines(2, 6).
 						Placeholder(i18n.TPeek("describe_placeholder")).
 						OnSubmit(func() {
 							st.Commit()
@@ -470,30 +476,35 @@ func View(st *State) {
 						Ref(&st.InputEl)
 
 					ui.Show(st.ExternalConflict.Get, func() {
-						ui.Row().Style(
-							s.Padding(6, 8),
-							s.Gap(8),
-							s.Align(s.Center),
-							s.Justify(s.SpaceBetween),
-							s.Background(s.Palette.Background),
+						ui.Row().Role(ui.RoleAlert).Style(
+							theme.CompactBanner(theme.WarnBannerBG, theme.WarnBannerBorder, theme.WarnBannerText),
+							s.Radius(theme.RadiusMD),
 							s.BorderWidth(1),
-							s.BorderColor(s.Palette.Warning),
-							s.Radius(6),
+							s.Justify(s.SpaceBetween),
 						).Children(func() {
-							ui.Text(i18n.TPeek("describe_externalConflict")).Style(
-								s.FontSize(12),
-								s.TextColor(s.Palette.Text),
-							)
-							ui.Row().Style(s.Gap(6)).Children(func() {
-								ui.Button(i18n.TPeek("describe_useTheirs")).Style(s.Padding(2, 8), s.FontSize(12)).OnClick(func() {
+							ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Shrink(1)).Children(func() {
+								icons.XS(icons.AlertTriangle).Style(s.TextColor(theme.WarnBannerText), s.Shrink(0))
+								ui.Text(i18n.TPeek("describe_externalConflict")).Style(
+									s.FontSize(theme.TextSM),
+									s.TextColor(theme.WarnBannerText),
+								)
+							})
+							ui.Row().Style(s.Gap(6), s.Shrink(0)).Children(func() {
+								ui.Button(i18n.TPeek("describe_useTheirs")).Style(
+									s.Height(24),
+									s.Padding(0, theme.Space2),
+									s.FontSize(theme.TextSM),
+									s.Radius(theme.RadiusMD),
+								).OnClick(func() {
 									st.UseTheirs()
 								})
 								ui.Button(i18n.TPeek("describe_keepMine")).Style(
-									s.Padding(2, 8),
-									s.FontSize(12),
-									s.Background(s.Palette.Accent),
+									s.Height(24),
+									s.Padding(0, theme.Space2),
+									s.FontSize(theme.TextSM),
+									s.Background(theme.Accent),
 									s.TextColor(s.Palette.AccentText),
-									s.Radius(5),
+									s.Radius(theme.RadiusMD),
 								).OnClick(func() {
 									st.KeepMine()
 								})
@@ -502,34 +513,60 @@ func View(st *State) {
 					})
 
 					ui.Row().Style(
-						s.Gap(8),
+						s.Gap(theme.Space2),
 						s.Align(s.Center),
 						s.Justify(s.SpaceBetween),
 					).Children(func() {
 						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 							ui.Show(st.Dirty.Get, func() {
 								ui.Text(i18n.TPeek("describe_unsavedDraft")).Style(
-									s.FontSize(11),
-									s.TextColor(s.Palette.TextMuted),
+									theme.Pill(theme.BadgeInheritedBG, theme.BadgeInheritedText),
 								)
 							})
 						})
 						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Button(i18n.TPeek("describe_saveBtn")).Style(
-								s.Padding(2, 8),
-								s.FontSize(12),
-							).OnClick(func() {
+							ui.Button(i18n.TPeek("describe_saveBtn")).
+								Tooltip(i18n.TPeek("describe_saveTip")).
+								Style(
+									s.Height(26),
+									s.Padding(0, 10),
+									s.FontSize(theme.TextSM),
+									s.Radius(theme.RadiusMD),
+								).OnClick(func() {
 								st.SaveDescribe()
 							})
-							ui.Button(i18n.TPeek("describe_commitBtn")).Style(
-								s.Padding(2, 8),
-								s.FontSize(12),
-								s.Background(s.Palette.Accent),
-								s.TextColor(s.Palette.AccentText),
-								s.Radius(5),
-							).Disabled(func() bool { return !st.CanCommit.Get() }).OnClick(func() {
+							ui.Button(i18n.TPeek("describe_commitBtn")).
+								Tooltip(i18n.TPeek("describe_commitTip")).
+								Style(
+									s.Height(26),
+									s.Padding(0, 10),
+									s.FontSize(theme.TextSM),
+									s.FontWeight(s.Medium),
+									s.Background(theme.Accent),
+									s.TextColor(s.Palette.AccentText),
+									s.Radius(theme.RadiusMD),
+									s.Disabled(s.Opacity(0.45)),
+								).Disabled(func() bool { return !st.CanCommit.Get() }).OnClick(func() {
 								st.Commit()
 							})
+						})
+					})
+
+					ui.Show(func() bool {
+						return st.CanCommit.Get() && st.BeginnerHints != nil && st.BeginnerHints.Get()
+					}, func() {
+						ui.Row().Style(
+							s.Width(s.Fill),
+							s.Padding(theme.Space1, theme.Space2),
+							s.Gap(6),
+							s.Align(s.Center),
+							s.Background(theme.SurfaceBG),
+							s.BorderWidth(1),
+							s.BorderColor(theme.HairlineBorder),
+							s.Radius(theme.RadiusSM),
+						).Children(func() {
+							icons.XS(icons.HelpCircle).Style(s.TextColor(theme.AccentLink), s.Shrink(0))
+							ui.Text(i18n.TPeek("hint_describeWC")).Style(theme.MutedSmall, s.Grow(1))
 						})
 					})
 				})

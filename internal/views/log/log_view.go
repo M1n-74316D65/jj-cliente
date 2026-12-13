@@ -6,16 +6,57 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/M1n-74316D65/jj-cliente/internal/graph"
 	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
+	"github.com/M1n-74316D65/jj-cliente/internal/icons"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/keymap"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/bookmarks"
+)
+
+var (
+	presetChipStyle = s.Of(
+		s.Height(20),
+		s.Padding(0, 6),
+		s.Radius(theme.RadiusSM),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(theme.CanvasBG),
+		s.BorderWidth(1),
+		s.BorderColor(theme.HairlineBorder),
+		s.TextColor(theme.TextMuted),
+		s.Hover(s.Background(theme.SurfaceHoverBG), s.TextColor(theme.TextPrimary)),
+		s.Pressed(s.Background(theme.SurfacePressedBG)),
+		theme.FocusRing,
+	)
+
+	presetChipActiveStyle = s.Of(
+		s.Background(theme.RowSelectedBG),
+		s.BorderColor(theme.RowSelectedBorder),
+		s.TextColor(theme.AccentLink),
+	)
+
+	filterBtnStyle = s.Of(
+		s.Height(26),
+		s.Padding(0, theme.Space2),
+		s.Radius(theme.RadiusMD),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Shrink(0),
+		s.Background(theme.CanvasBG),
+		s.BorderWidth(1),
+		s.BorderColor(theme.StrongBorder),
+		s.TextColor(theme.TextPrimary),
+		s.Hover(s.Background(theme.SurfaceHoverBG)),
+		s.Pressed(s.Background(theme.SurfacePressedBG)),
+		theme.FocusRing,
+	)
 )
 
 // Presets lists quick-select revset chips displayed above the log list.
@@ -113,6 +154,28 @@ type State struct {
 	OnNextConflict    func()
 	OnPrevConflict    func()
 	ReadOnly          func() bool
+	BeginnerHints     *ui.Signal[bool]
+}
+
+func presetTooltipKey(preset string) string {
+	switch strings.TrimSpace(preset) {
+	case "default":
+		return "hint_preset_default"
+	case "all()":
+		return "hint_preset_all"
+	case "mine()":
+		return "hint_preset_mine"
+	case "bookmarks()":
+		return "hint_preset_bookmarks"
+	case "conflicts()":
+		return "hint_preset_conflicts"
+	case "ancestors(@)", "::@":
+		return "hint_preset_ancestors"
+	case "trunk()..@":
+		return "hint_preset_trunkToWC"
+	default:
+		return ""
+	}
 }
 
 func isReadOnly(st *State) bool {
@@ -183,42 +246,18 @@ func AccessibleRowLabel(it LogItem) string {
 // and virtualized revision list.
 func View(st *State) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		// Revset bar.
+		// Revset bar: filter input first, compact single-row preset pills below.
 		ui.DynamicOn(i18n.Locale.Get, func(string) {
 			ui.Column().Style(
 				s.Width(s.Fill),
-				s.Padding(8),
-				s.Gap(6),
-				s.Background(s.Palette.Surface),
+				s.Padding(theme.Space2, theme.Space2),
+				s.Gap(5),
+				s.Background(theme.SurfaceBG),
 				s.BorderWidth(0, 0, 1, 0),
-				s.BorderColor(s.Palette.Border),
+				s.BorderColor(theme.HairlineBorder),
 			).Children(func() {
-				ui.Dynamic(func() {
-					presets := Presets
-					if st.Presets != nil {
-						presets = st.Presets.Get()
-					}
-					ui.Row().Style(s.Gap(4), s.Wrap(true), s.Align(s.Center)).Children(func() {
-						for _, preset := range presets {
-							p := preset
-							ui.Button(p).Style(
-								s.Padding(2, 8),
-								s.FontSize(11),
-								s.When(func() bool { return st.ActiveRevset.Get() == p },
-									s.Background(s.Palette.Accent),
-									s.TextColor(s.Palette.AccentText),
-								),
-							).OnClick(func() {
-								st.RevsetDraft.Set(p)
-								if st.OnApplyRevset != nil {
-									st.OnApplyRevset(p)
-								}
-							})
-						}
-					})
-				})
-
-				ui.Row().Style(s.Gap(6), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(5), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+					icons.XS(icons.Filter).Style(s.TextColor(theme.TextMuted), s.Shrink(0))
 					ui.TextInput(st.RevsetDraft).
 						Placeholder(i18n.TPeek("log_revsetPlaceholder")).
 						OnSubmit(func() {
@@ -233,12 +272,57 @@ func View(st *State) {
 							}
 							return false
 						}).
-						Style(s.Grow(1), s.Width(s.Fill)).
+						Style(s.Grow(1), s.Width(s.Fill), theme.MonoSmall).
 						Ref(&st.RevsetInputEl)
 
-					ui.Button(i18n.TPeek("log_filter")).OnClick(func() {
-						if st.OnApplyRevset != nil {
-							st.OnApplyRevset(st.RevsetDraft.Peek())
+					ui.ButtonBase().
+						Label(i18n.TPeek("log_filter")).
+						Style(filterBtnStyle).
+						OnClick(func() {
+							if st.OnApplyRevset != nil {
+								st.OnApplyRevset(st.RevsetDraft.Peek())
+							}
+						}).
+						Children(func() {
+							ui.Text(i18n.TPeek("log_filter")).Style(
+								s.FontSize(theme.TextSM),
+								s.FontWeight(s.Medium),
+								s.NoWrap(true),
+							)
+						})
+				})
+
+				ui.Dynamic(func() {
+					presets := Presets
+					if st.Presets != nil {
+						presets = st.Presets.Get()
+					}
+					ui.Row().Style(s.Gap(3), s.Wrap(true), s.Align(s.Center)).Children(func() {
+						for _, preset := range presets {
+							p := preset
+							btn := ui.ButtonBase().
+								Label(p).
+								Style(
+									presetChipStyle,
+									s.When(func() bool { return st.ActiveRevset.Get() == p }, presetChipActiveStyle),
+								)
+							if tipKey := presetTooltipKey(p); tipKey != "" {
+								btn.Tooltip(i18n.TPeek(tipKey))
+							}
+							btn.
+								OnClick(func() {
+									st.RevsetDraft.Set(p)
+									if st.OnApplyRevset != nil {
+										st.OnApplyRevset(p)
+									}
+								}).
+								Children(func() {
+									ui.Text(p).Style(
+										theme.MonoXS,
+										s.NoWrap(true),
+										s.When(func() bool { return st.ActiveRevset.Get() == p }, s.FontWeight(s.Semibold)),
+									)
+								})
 						}
 					})
 				})
@@ -249,13 +333,16 @@ func View(st *State) {
 		ui.Show(func() bool { return st.RevsetError.Get() != "" }, func() {
 			ui.Column().Role(ui.RoleAlert).Style(
 				s.Width(s.Fill),
-				s.Padding(8, 10),
+				s.Padding(theme.Space2, theme.Space3),
 				s.Gap(2),
 				s.Background(theme.DangerBannerBG),
 				s.BorderWidth(0, 0, 1, 0),
 				s.BorderColor(theme.DangerBannerBorder),
 			).Children(func() {
-				ui.Text(st.RevsetError).Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
+				ui.Row().Style(s.Gap(theme.Space2), s.Align(s.Center)).Children(func() {
+					icons.XS(icons.AlertTriangle).Style(s.TextColor(theme.DangerBannerText), s.Shrink(0))
+					ui.Text(st.RevsetError).Style(s.TextColor(theme.DangerBannerText), s.FontSize(theme.TextSM), s.FontWeight(s.Medium))
+				})
 				ui.Text(func() string { return i18n.T("log_revsetTip") }).
 					Style(theme.MutedSmall)
 			})
@@ -265,8 +352,21 @@ func View(st *State) {
 		ui.Show(func() bool {
 			return len(st.Items.Get()) == 0 && !st.Loading.Get() && st.RevsetError.Get() == ""
 		}, func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(24), s.Align(s.Center), s.Gap(4)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(theme.Space8, theme.Space4), s.Align(s.Center), s.Gap(theme.Space2)).Children(func() {
+				icons.LG(icons.Search).Style(s.TextColor(theme.TextMuted))
 				ui.Text(func() string { return i18n.T("log_noMatching") }).Style(theme.Muted)
+				ui.Show(func() bool { return st.ActiveRevset.Get() != "default" && st.OnApplyRevset != nil }, func() {
+					ui.ButtonBase().
+						Label("default").
+						Style(filterBtnStyle).
+						OnClick(func() {
+							st.RevsetDraft.Set("default")
+							st.OnApplyRevset("default")
+						}).
+						Children(func() {
+							ui.Text("default").Style(theme.MonoXS, s.FontWeight(s.Medium))
+						})
+				})
 			})
 		})
 
@@ -598,47 +698,62 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 	isImmutable := row.Immutable
 
 	var rowEl ui.Element
-	rowEl = ui.Row().Style(
+	rowEl = ui.Row().Group().Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
-		s.Padding(0, 8),
-		s.Gap(8),
+		s.Padding(0, theme.Space2, 0, theme.Space1),
+		s.Gap(theme.Space1),
 		s.Align(s.Center),
+		s.BorderWidth(0, 0, 1, 0),
+		s.BorderColor(theme.HairlineBorder),
+		theme.RowHover,
+		s.When(func() bool { return row.WC && !r.Selected() }, theme.WorkingCopyRow),
+		s.When(r.Selected, s.Background(theme.RowSelectedBG)),
 		s.When(func() bool {
 			return st.HoverTargetCommit != nil && st.HoverZone != nil &&
 				st.HoverTargetCommit.Get() == targetCommitID && st.HoverZone.Get() == ZoneBefore
-		}, s.BorderWidth(2, 0, 0, 0), s.BorderColor(s.Palette.Accent), s.Background(s.Palette.SurfaceHover)),
+		}, s.BorderWidth(2, 0, 0, 0), s.BorderColor(theme.Accent), s.Background(theme.RowSelectedBG)),
 		s.When(func() bool {
 			return st.HoverTargetCommit != nil && st.HoverZone != nil &&
 				st.HoverTargetCommit.Get() == targetCommitID && st.HoverZone.Get() == ZoneOnto
-		}, s.BorderWidth(1), s.BorderColor(s.Palette.Accent), s.Background(s.Palette.SurfaceHover)),
+		}, s.BorderWidth(1), s.BorderColor(theme.Accent), s.Background(theme.RowSelectedBG)),
 		s.When(func() bool {
 			return st.HoverTargetCommit != nil && st.HoverZone != nil &&
 				st.HoverTargetCommit.Get() == targetCommitID && st.HoverZone.Get() == ZoneAfter
-		}, s.BorderWidth(0, 0, 2, 0), s.BorderColor(s.Palette.Accent), s.Background(s.Palette.SurfaceHover)),
+		}, s.BorderWidth(0, 0, 2, 0), s.BorderColor(theme.Accent), s.Background(theme.RowSelectedBG)),
 	)
 
 	rowEl.Children(func() {
+		// Fixed-width 14px leading slot keeps GraphCell rails aligned pixel-for-pixel
+		// across mutable, immutable, and root rows; handle reveals subtly on hover.
 		if !isRoot && !isImmutable {
-			ui.Text("⋮⋮").
+			ui.Row().
 				Label(i18n.TfPeek("log_dragPrefix", map[string]any{"id": dragID})).
 				Style(
-					s.Padding(2, 4),
-					s.FontSize(11),
-					theme.Muted,
+					s.Width(14),
+					s.Height(24),
+					s.Align(s.Center),
+					s.Justify(s.Center),
 					s.NoShrink(true),
-				)
+					s.TextColor(theme.TextMuted),
+					theme.RevealOnGroupHover,
+				).
+				Children(func() {
+					icons.XS(icons.GripVertical)
+				})
+		} else {
+			ui.Box().Style(s.Width(14), s.NoShrink(true))
 		}
 
 		GraphCell(it.Graph, it.MaxLanes, it.ShowRawGraph)
 
-		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Gap(3)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinWidth(0), s.Gap(3)).Children(func() {
 			// Line 1: IDs + bookmarks + workspace + conflict/state badges.
-			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(false)).Children(func() {
+			ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Wrap(false), s.Overflow(s.Clip)).Children(func() {
 				ui.Row().Style(s.Gap(0), s.NoShrink(true)).Children(func() {
-					ui.Text(changePrefix).Style(theme.MonoSmall, s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent))
+					ui.Text(changePrefix).Style(theme.MonoTabular, s.FontSize(theme.TextSM), s.FontWeight(s.Bold), s.TextColor(theme.ChangeIDPrefix))
 					if changeRest != "" {
-						ui.Text(changeRest).Style(theme.MonoSmall, theme.Muted)
+						ui.Text(changeRest).Style(theme.MonoTabular, s.FontSize(theme.TextSM), theme.Muted)
 					}
 				})
 
@@ -646,7 +761,7 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 				if commitTxt == "" && len(row.CommitID) >= 8 {
 					commitTxt = row.CommitID[:8]
 				}
-				ui.Text(commitTxt).Style(theme.MonoSmall, theme.Muted, s.NoShrink(true))
+				ui.Text(commitTxt).Style(theme.MonoXS, theme.Muted, s.NoShrink(true))
 
 				if row.WC && len(row.WorkingCopies) == 0 {
 					ui.Text("@").Style(theme.Pill(theme.BadgeWorkspaceBG, theme.BadgeWorkspaceText), s.NoShrink(true))
@@ -709,13 +824,25 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 				}
 			})
 
-			// Line 2: subject + empty marker + author.
-			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+			// Line 2: subject + empty marker + right-aligned author & compact age.
+			ui.Row().Style(s.Gap(theme.Space2), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 				rawSubj := row.Subject
 				isEmpty := row.Empty
-				subjStyle := s.Of(s.FontSize(13), s.Grow(1), s.Width(s.Fill), s.Ellipsis("…"))
+				subjStyle := s.Of(
+					s.FontSize(theme.TextMD),
+					s.Grow(1),
+					s.Width(s.Fill),
+					s.MinWidth(0),
+					s.MaxLines(1),
+					s.Overflow(s.Clip),
+					s.Ellipsis("…"),
+				)
 				if rawSubj == "" || isEmpty {
 					subjStyle = s.Of(subjStyle, theme.Muted)
+				} else if row.WC {
+					subjStyle = s.Of(subjStyle, s.FontWeight(s.Medium), s.TextColor(theme.TextPrimary))
+				} else {
+					subjStyle = s.Of(subjStyle, s.TextColor(theme.TextPrimary))
 				}
 				ui.Text(func() string {
 					subj := rawSubj
@@ -728,8 +855,19 @@ func renderRow(st *State, it LogItem, r ui.ListRow) {
 					return subj
 				}).Style(subjStyle)
 
-				if row.Author.Name != "" {
-					ui.Text(row.Author.Name).Style(theme.MutedSmall, s.NoShrink(true))
+				if row.Author.Name != "" || row.Author.Timestamp != "" {
+					relAge := theme.FormatRelativeTime(row.Author.Timestamp, time.Now())
+					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+						if row.Author.Name != "" {
+							ui.Text(row.Author.Name).Style(theme.MutedSmall, s.NoWrap(true))
+						}
+						if relAge != "" {
+							ageEl := ui.Text(relAge).Style(theme.Caption, theme.Tabular, s.NoWrap(true))
+							if full := theme.FormatReadableTime(row.Author.Timestamp); full != "" {
+								ageEl.Tooltip(full)
+							}
+						}
+					})
 				}
 			})
 		})

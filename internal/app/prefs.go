@@ -26,6 +26,7 @@ const (
 	prefTheme            = "theme"
 	prefLanguage         = "language"
 	prefAutoSnapshot     = "autoSnapshot"
+	prefBeginnerHints    = "beginnerHints"
 	prefKeymap           = "keymap"
 	prefLastUpdateCheck  = "lastUpdateCheck"
 
@@ -502,6 +503,25 @@ func (p *AppPrefs) SetAutoSnapshot(v bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.store.Set(prefAutoSnapshot, v)
+}
+
+// BeginnerHints returns whether Git-to-jj beginner guidance hints and analogies
+// are shown across the UI (default true).
+func (p *AppPrefs) BeginnerHints() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var v bool
+	if !p.store.Get(prefBeginnerHints, &v) {
+		return true
+	}
+	return v
+}
+
+// SetBeginnerHints persists whether Git-to-jj beginner guidance hints are shown.
+func (p *AppPrefs) SetBeginnerHints(v bool) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.store.Set(prefBeginnerHints, v)
 }
 
 // Keymap returns a defensive copy of user shortcut overrides (`actionID -> accelerator/key`).

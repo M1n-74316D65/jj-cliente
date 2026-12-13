@@ -37,6 +37,8 @@
     }
   },
   "start_openRepoBtn": "Open Repository…",
+  "start_importRepoBtn": "Import Git Repo…",
+  "start_importTip": "Add Jujutsu alongside an existing Git repository without changing your Git history",
   "start_cloneRepoBtn": "Clone Repository…",
   "start_initRepoBtn": "Initialize Repository…",
   "start_openPickerTitle": "Open Jujutsu Repository",
@@ -60,6 +62,30 @@
   "start_initPickTitle": "Choose Folder to Initialize",
   "start_initGitDetected": "Existing .git directory detected — colocation (--colocate) enabled by default.",
   "start_initBtn": "Initialize",
+  "start_importTitle": "Import Git Repository into Jujutsu",
+  "start_importDesc": "Runs `jj git init --colocate` on an existing Git repository. Your .git history, branches, remotes, and git commands keep working normally — you can remove .jj anytime.",
+  "start_importFolderLabel": "Existing Git Repository Folder",
+  "start_importFolderPlaceholder": "Path to an existing Git repository...",
+  "start_importPickTitle": "Choose Git Repository to Import",
+  "start_importReadyBanner": "Git repository found at {path}. Safe to import — branches become jj bookmarks and Git keeps working.",
+  "@start_importReadyBanner": {
+    "placeholders": {
+      "path": {"type": "String"}
+    }
+  },
+  "start_importAlreadyJJBanner": "This folder is already a Jujutsu workspace ({path}). You can open it directly.",
+  "@start_importAlreadyJJBanner": {
+    "placeholders": {
+      "path": {"type": "String"}
+    }
+  },
+  "start_importNotGitBanner": "No .git repository found at or above this folder. Choose an existing Git repository, or use Initialize Repository for a new folder.",
+  "start_importNotGitErr": "Selected folder is not inside a Git repository.",
+  "start_importFolderReq": "Choose an existing Git repository folder.",
+  "start_importBtn": "Import & Open",
+  "start_importOpenExistingBtn": "Open Workspace",
+  "start_importImporting": "Importing Git repository…",
+  "start_importCancelErr": "Import canceled.",
 
   "trust_title": "Trust repository?",
   "trust_desc": "This workspace contains local configuration overrides that can execute commands or override tools when running jj.",
@@ -475,6 +501,43 @@
 
   "workspace_staleDefault": "Run `jj workspace update-stale` to recover the working copy.",
   "workspace_toolbarLabel": "Repository toolbar",
+  "workspace_statusBarLabel": "Repository status bar",
+  "workspace_statusRevisions": "{count} revisions",
+  "@workspace_statusRevisions": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "workspace_statusRevisionsMore": "{count}+ revisions",
+  "@workspace_statusRevisionsMore": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "workspace_statusConflicts": "{count} conflicts",
+  "@workspace_statusConflicts": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "workspace_statusConflictSingle": "1 conflict",
+  "workspace_statusJumpWC": "Jump to working copy (@)",
+  "workspace_statusJumpConflict": "Jump to next conflicted revision",
+  "workspace_statusOpLabel": "op {opId}",
+  "@workspace_statusOpLabel": {
+    "placeholders": {
+      "opId": {"type": "String"}
+    }
+  },
+  "workspace_statusAtOpLabel": "at-op {opId}",
+  "@workspace_statusAtOpLabel": {
+    "placeholders": {
+      "opId": {"type": "String"}
+    }
+  },
+  "workspace_statusOpTooltip": "Toggle Operation Log",
+  "workspace_statusWatchDegraded": "Watch paused",
+  "workspace_statusEmptyWC": "empty",
   "workspace_leftRegionLabel": "Repository log and bookmarks",
   "workspace_rightRegionLabel": "Revision details and changes",
   "workspace_revsetPreset": "Revset Preset: {preset}",
@@ -865,6 +928,112 @@
   "crash_viewBtn": "View",
   "crash_hideBtn": "Hide",
   "crash_emptyLog": "(empty crash log)",
-  "crash_openIssueBtn": "Open GitHub Issue"
+  "crash_openIssueBtn": "Open GitHub Issue",
+
+  "settings_beginnerHintsLabel": "Show Git → jj beginner hints & tips",
+  "settings_beginnerHintsHelp": "Display plain-English Git equivalents on buttons, revset presets, bookmarks, and the working-copy editor.",
+  "describe_saveTip": "Save commit message on this change (like git commit --amend)",
+  "describe_commitTip": "Finalize @ with this message and start a fresh empty change (like git commit)",
+
+  "guide_button": "Git → jj Guide",
+  "guide_title": "Coming from Git? Quick jj Guide",
+  "guide_subtitle": "Everything you know from Git maps cleanly to jj — with fewer footguns and full undo.",
+  "guide_tabConcepts": "Core Mental Model",
+  "guide_tabCheatSheet": "Git → jj Cheat Sheet",
+  "guide_tabWorkflows": "Everyday Workflows",
+  "guide_searchPlaceholder": "Search a Git command (e.g. stash, amend, branch, reset, pull)…",
+  "guide_searchEmpty": "No matching Git command found. Try stash, commit, branch, rebase, or reflog.",
+  "guide_colGit": "Git command",
+  "guide_colJJ": "jj equivalent",
+  "guide_colUI": "In jj-cliente",
+  "guide_hintsSwitch": "Show inline Git → jj hints in the app",
+
+  "guide_concept1Title": "1. No staging area (no git add, no git stash)",
+  "guide_concept1Body": "Your working folder is already a real commit called @. Saving any file automatically snapshots it into @. Need to switch tasks? Just create a New Change (n) — your old @ stays safely in the graph.",
+  "guide_concept2Title": "2. Bookmarks = Git branches (without auto-advance)",
+  "guide_concept2Body": "Bookmarks point to commits just like Git branches, so you can push PRs to GitHub/GitLab. Unlike Git, creating a new commit does not move your bookmark automatically — move or drag it onto your finished commit before pushing.",
+  "guide_concept3Title": "3. Change ID stays stable while Commit ID updates",
+  "guide_concept3Body": "Like Git, every edit creates a new Commit ID hash. Unlike Git, jj also gives every revision a stable Change ID (like spzyzynv) that follows your change across amends and rebases.",
+  "guide_concept4Title": "4. Conflicts never block rebasing or switching",
+  "guide_concept4Body": "A rebase or merge with conflicts still succeeds and marks the commit as conflicted. You can keep working, switch to other commits, or click Resolve whenever you are ready.",
+  "guide_concept5Title": "5. Every action is undoable (Operation Log = supercharged reflog)",
+  "guide_concept5Body": "Every repository change is recorded in the Operation Log. Click Undo (⌘Z) to reverse anything — even rebases, abandons, or bookmark moves — or open Op Log to preview and restore any past state.",
+
+  "guide_wf1Title": "Start new work & push a PR",
+  "guide_wf1Steps": "1. Select main (or trunk) and press n (New Change — like git checkout -b, no branch name needed).\n2. Edit your files; they auto-save into @.\n3. Write a commit message and click Commit @ (⌘↵) to finish and start your next change.\n4. Open the Bookmarks tab, create or drag your bookmark onto the finished commit, then click Push.",
+  "guide_wf2Title": "Switch tasks mid-work (no git stash!)",
+  "guide_wf2Steps": "1. Leave your half-finished @ right where it is — it is already saved safely.\n2. Select main in the log and press n to start a clean change for the urgent fix.\n3. When done, select your earlier change and press e (Edit) to pick up right where you left off.",
+  "guide_wf3Title": "Undo a mistake safely",
+  "guide_wf3Steps": "1. Click Undo (⌘Z) in the top toolbar to step back one operation.\n2. Need to go further back? Open Op Log, click Preview on any past operation to inspect the repo at that moment, then click Restore.",
+
+  "guide_cs_status_git": "git status / git add",
+  "guide_cs_status_jj": "Automatic (@ auto-snapshots)",
+  "guide_cs_status_ui": "Just edit files; inspect @ in the Changes tab",
+  "guide_cs_commit_git": "git commit -m \"msg\"",
+  "guide_cs_commit_jj": "jj commit -m \"msg\"",
+  "guide_cs_commit_ui": "Write message in Describe, then click Commit @ (⌘↵)",
+  "guide_cs_amend_git": "git commit --amend",
+  "guide_cs_amend_jj": "jj describe / edit @",
+  "guide_cs_amend_ui": "Edit files or message and click Describe (⌘S)",
+  "guide_cs_new_git": "git checkout -b <branch>",
+  "guide_cs_new_jj": "jj new (anonymous change)",
+  "guide_cs_new_ui": "Press n on any commit (no branch name required)",
+  "guide_cs_checkout_git": "git checkout <commit>",
+  "guide_cs_checkout_jj": "jj edit <rev>",
+  "guide_cs_checkout_ui": "Select a mutable commit and press e (Edit)",
+  "guide_cs_branch_git": "git branch <name>",
+  "guide_cs_branch_jj": "jj bookmark create <name>",
+  "guide_cs_branch_ui": "Open the Bookmarks tab and create or drag a bookmark",
+  "guide_cs_stash_git": "git stash",
+  "guide_cs_stash_jj": "jj new (leave @ in the graph)",
+  "guide_cs_stash_ui": "Press n to start fresh; return later with e (Edit)",
+  "guide_cs_rebase_git": "git rebase <target>",
+  "guide_cs_rebase_jj": "jj rebase -r <rev> -d <dest>",
+  "guide_cs_rebase_ui": "Drag & drop a commit in the log or press r",
+  "guide_cs_reset_git": "git reset --hard",
+  "guide_cs_reset_jj": "jj abandon / jj restore",
+  "guide_cs_reset_ui": "Press a (Abandon) or right-click → Restore from parent",
+  "guide_cs_cherry_git": "git cherry-pick <commit>",
+  "guide_cs_cherry_jj": "jj duplicate <rev>",
+  "guide_cs_cherry_ui": "Right-click → Duplicate (then drag onto destination)",
+  "guide_cs_pull_git": "git pull --rebase",
+  "guide_cs_pull_jj": "jj git fetch && jj rebase",
+  "guide_cs_pull_ui": "Click Fetch, then drag/rebase your work onto main@origin",
+  "guide_cs_push_git": "git push",
+  "guide_cs_push_jj": "jj git push",
+  "guide_cs_push_ui": "Move your bookmark onto your commit, then click Push",
+  "guide_cs_reflog_git": "git reflog",
+  "guide_cs_reflog_jj": "jj op log / jj undo",
+  "guide_cs_reflog_ui": "Click Op Log or Undo (⌘Z) in the top toolbar",
+  "guide_cs_blame_git": "git blame <file>",
+  "guide_cs_blame_jj": "jj file annotate <file>",
+  "guide_cs_blame_ui": "Select a file and open the Annotate tab",
+  "guide_cs_diff_git": "git diff A..B",
+  "guide_cs_diff_jj": "jj diff --from A --to B",
+  "guide_cs_diff_ui": "Right-click any revision → Compare with @",
+
+  "hint_startColocated": "New to jj? Colocated repos work alongside Git without touching .git — every action is undoable.",
+  "hint_describeWC": "Tip: Saved files auto-update @ (no git add). Describe updates this commit (like git commit --amend); Commit @ finishes it and starts a new change.",
+  "hint_bookmarksGit": "Tip: Bookmarks are like Git branches, but don't auto-move on commit — drag a bookmark onto a commit before pushing.",
+  "hint_wcBadgeTooltip": "Working copy (@): your live files auto-snapshot here — no git add needed",
+  "hint_preset_default": "Active work & recent history (recommended starting view)",
+  "hint_preset_ancestors": "Ancestors of your working copy @ (like git log HEAD)",
+  "hint_preset_mine": "Commits authored by you",
+  "hint_preset_conflicts": "Commits with unresolved merge conflicts",
+  "hint_preset_bookmarks": "Commits that have branches / bookmarks",
+  "hint_preset_trunkToWC": "Your work since main/trunk (like git log main..HEAD)",
+  "hint_preset_all": "Every visible commit (like git log --all)",
+  "hint_toolbarFetch": "Download remote changes (like git fetch)",
+  "hint_toolbarPush": "Push bookmarks to Git remote (like git push)",
+  "hint_toolbarUndo": "Undo last repository operation (safe even after rebase/abandon)",
+  "hint_toolbarRedo": "Redo undone operation",
+  "hint_toolbarOpLog": "Full undo history for the whole repo (like git reflog)",
+
+  "palette_newChange": "New Change (jj new)",
+  "palette_editRevision": "Edit Selected Revision (jj edit)",
+  "palette_abandonRevision": "Abandon Selected Revision (jj abandon)",
+  "palette_duplicateRevision": "Duplicate Selected Revision (jj duplicate)",
+  "palette_openGuide": "Open Git → jj Quick Guide",
+  "palette_toggleBeginnerHints": "Toggle Git → jj Beginner Hints"
 }
 

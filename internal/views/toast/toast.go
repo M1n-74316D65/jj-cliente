@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
+	"github.com/M1n-74316D65/jj-cliente/internal/icons"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 )
 
@@ -187,9 +188,9 @@ func View(st *State) {
 		ui.Overlay(func() {
 			ui.Column().Style(
 				s.Position(s.Absolute),
-				s.Bottom(16),
-				s.Right(16),
-				s.Gap(8),
+				s.Bottom(theme.StatusBarHeight+theme.Space3),
+				s.Right(theme.Space4),
+				s.Gap(theme.Space2),
 				s.MaxWidth(440),
 			).Children(func() {
 				ui.Dynamic(func() {
@@ -205,32 +206,36 @@ func View(st *State) {
 
 func renderCard(st *State, it Item) {
 	bg, border, fg := theme.InfoBannerBG, theme.InfoBannerBorder, theme.InfoBannerText
+	icon := icons.Check
 	switch it.Severity {
 	case SeverityWarn:
 		bg, border, fg = theme.WarnBannerBG, theme.WarnBannerBorder, theme.WarnBannerText
+		icon = icons.AlertTriangle
 	case SeverityError:
 		bg, border, fg = theme.DangerBannerBG, theme.DangerBannerBorder, theme.DangerBannerText
+		icon = icons.AlertTriangle
 	}
 
 	ui.Row().Style(
 		s.Width(s.Fill),
-		s.Padding(8, 12),
-		s.Gap(10),
+		s.Padding(theme.Space2, theme.Space3),
+		s.Gap(theme.Space2),
 		s.Align(s.Center),
 		s.Background(bg),
 		s.BorderWidth(1),
 		s.BorderColor(border),
-		s.Radius(8),
+		s.Radius(theme.RadiusLG),
 		s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.2)}),
 	).Children(func() {
-		ui.Text(it.Message).Style(s.TextColor(fg), s.FontSize(12), s.Grow(1), s.Width(s.Fill))
+		icons.SM(icon).Style(s.TextColor(fg), s.Shrink(0))
+		ui.Text(it.Message).Style(s.TextColor(fg), s.FontSize(theme.TextSM), s.Grow(1), s.Width(s.Fill))
 
 		if it.ActionLabel != "" && it.OnAction != nil {
 			act := it.OnAction
 			id := it.ID
 			ui.Button(it.ActionLabel).
 				Label("Toast "+it.ActionLabel).
-				Style(s.Padding(3, 8), s.FontSize(11), s.FontWeight(s.Semibold)).
+				Style(s.Height(24), s.Padding(0, theme.Space2), s.FontSize(theme.TextXS), s.FontWeight(s.Semibold), s.Radius(theme.RadiusSM)).
 				OnClick(func() {
 					st.Dismiss(id)
 					act()
@@ -238,11 +243,24 @@ func renderCard(st *State, it Item) {
 		}
 
 		id := it.ID
-		ui.Button(func() string { return i18n.T("common_dismiss") }).
+		ui.ButtonBase().
 			Label("Dismiss notification").
-			Style(s.Padding(3, 6), s.FontSize(11)).
+			Tooltip(func() string { return i18n.T("common_dismiss") }).
+			Style(
+				s.Width(22),
+				s.Height(22),
+				s.Radius(theme.RadiusSM),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.TextColor(fg),
+				s.Hover(s.Background(theme.SurfaceHoverBG)),
+				theme.FocusRing,
+			).
 			OnClick(func() {
 				st.Dismiss(id)
+			}).
+			Children(func() {
+				icons.XS(icons.Close)
 			})
 	})
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
+	"github.com/M1n-74316D65/jj-cliente/internal/icons"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 )
@@ -28,6 +29,7 @@ type State struct {
 	ShowGitRemote    *ui.Signal[bool]
 	Loading          *ui.Signal[bool]
 	ErrMsg           *ui.Signal[string]
+	BeginnerHints    *ui.Signal[bool]
 
 	NewName    *ui.Signal[string]
 	RenameOpen *ui.Signal[bool]
@@ -121,13 +123,14 @@ func View(st *State) {
 		ui.DynamicOn(i18n.Locale.Get, func(string) {
 			ui.Row().Style(
 				s.Width(s.Fill),
-				s.Padding(8),
-				s.Gap(6),
+				s.Padding(theme.Space2),
+				s.Gap(theme.Space2),
 				s.Align(s.Center),
-				s.Background(s.Palette.Surface),
+				s.Background(theme.SurfaceBG),
 				s.BorderWidth(0, 0, 1, 0),
-				s.BorderColor(s.Palette.Border),
+				s.BorderColor(theme.HairlineBorder),
 			).Children(func() {
+				icons.XS(icons.GitBranch).Style(s.TextColor(theme.TextMuted), s.Shrink(0))
 				ui.TextInput(st.NewName).
 					Placeholder(i18n.TPeek("bookmarks_placeholder")).
 					OnSubmit(st.createFromInput).
@@ -135,12 +138,28 @@ func View(st *State) {
 					Style(s.Grow(1), s.Width(s.Fill))
 
 				ui.Button(i18n.TPeek("bookmarks_create")).Style(
-					s.Padding(3, 10),
-					s.FontSize(12),
-					s.Background(s.Palette.Accent),
+					s.Padding(theme.Space1, theme.Space3),
+					s.FontSize(theme.TextSM),
+					s.FontWeight(s.Medium),
+					s.Background(theme.Accent),
 					s.TextColor(s.Palette.AccentText),
-					s.Radius(5),
+					s.Radius(theme.RadiusMD),
 				).Disabled(st.isReadOnly).OnClick(st.createFromInput)
+			})
+		})
+
+		ui.Show(func() bool { return st.BeginnerHints != nil && st.BeginnerHints.Get() }, func() {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(theme.Space2, theme.Space3),
+				s.Gap(6),
+				s.Align(s.Center),
+				s.Background(theme.ChromeBG),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(theme.HairlineBorder),
+			).Children(func() {
+				icons.XS(icons.HelpCircle).Style(s.TextColor(theme.AccentLink), s.Shrink(0))
+				ui.Text(func() string { return i18n.T("hint_bookmarksGit") }).Style(theme.MutedSmall, s.Grow(1))
 			})
 		})
 
@@ -180,7 +199,10 @@ func View(st *State) {
 					if loading {
 						msg = i18n.TPeek("bookmarks_loading")
 					}
-					ui.Text(msg).Style(theme.Muted, s.Padding(12))
+					ui.Column().Style(s.Width(s.Fill), s.Padding(theme.Space6, theme.Space4), s.Align(s.Center), s.Gap(theme.Space2)).Children(func() {
+						icons.LG(icons.GitBranch).Style(s.TextColor(theme.TextMuted))
+						ui.Text(msg).Style(theme.Muted)
+					})
 					return
 				}
 

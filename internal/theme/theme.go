@@ -135,28 +135,28 @@ type SemanticBadgePair struct {
 var (
 	// Common typography, focus ring, and surface styles.
 	Mono       = s.Font("monospace")
-	MonoSmall  = s.Of(s.Font("monospace"), s.FontSize(12))
+	MonoSmall  = s.Of(s.Font("monospace"), s.FontSize(TextSM), s.FontFeatures("tnum"))
 	Muted      = s.TextColor(s.Palette.TextMuted)
-	MutedSmall = s.Of(s.TextColor(s.Palette.TextMuted), s.FontSize(12))
-	SectionHdr = s.Of(s.FontWeight(s.Semibold), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	MutedSmall = s.Of(s.TextColor(s.Palette.TextMuted), s.FontSize(TextSM))
+	SectionHdr = s.Of(s.FontWeight(s.Semibold), s.FontSize(TextSM), s.TextColor(s.Palette.TextMuted))
 	FocusRing  = s.FocusVisible(s.BorderWidth(2), s.BorderColor(s.Palette.Accent))
 
 	ToolbarStyle = s.Of(
-		s.Padding(6, 10),
-		s.Gap(8),
+		s.Padding(Space1+2, Space3),
+		s.Gap(Space2),
 		s.Align(s.Center),
-		s.Background(s.Palette.Surface),
+		s.Background(ChromeBG),
 		s.BorderWidth(0, 0, 1, 0),
 		s.BorderColor(s.Palette.Border),
 	)
 
 	CardStyle = s.Of(
-		s.Padding(12),
-		s.Gap(8),
+		s.Padding(Space3),
+		s.Gap(Space2),
 		s.Background(s.Palette.Surface),
 		s.BorderWidth(1),
 		s.BorderColor(s.Palette.Border),
-		s.Radius(8),
+		s.Radius(RadiusLG),
 	)
 
 	// Explicit semantic hex pairs audited for WCAG AA >= 4.5:1 contrast.
@@ -236,9 +236,9 @@ func Pill(bg, fg s.Color) s.Attr {
 	return s.Of(
 		s.Background(bg),
 		s.TextColor(fg),
-		s.FontSize(11),
+		s.FontSize(TextXS),
 		s.FontWeight(s.Medium),
 		s.Padding(2, 6),
-		s.Radius(4),
+		s.Radius(RadiusSM),
 	)
 }

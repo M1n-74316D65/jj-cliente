@@ -23,13 +23,73 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/app"
 	"github.com/M1n-74316D65/jj-cliente/internal/bridge"
 	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
+	"github.com/M1n-74316D65/jj-cliente/internal/icons"
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/jjdl"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/askpass"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/crashreport"
+	"github.com/M1n-74316D65/jj-cliente/internal/views/guide"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/trust"
+)
+
+var (
+	startPrimaryBtnStyle = s.Of(
+		s.Height(32),
+		s.Padding(0, 10),
+		s.Radius(theme.RadiusMD),
+		s.Gap(6),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(theme.Accent),
+		s.TextColor(s.Palette.AccentText),
+		s.Hover(s.Background(theme.AccentHoverPair.Adaptive())),
+		s.Pressed(s.Opacity(0.9)),
+		theme.FocusRing,
+	)
+
+	startSecondaryBtnStyle = s.Of(
+		s.Height(32),
+		s.Padding(0, 10),
+		s.Radius(theme.RadiusMD),
+		s.Gap(6),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(theme.SurfaceBG),
+		s.BorderWidth(1),
+		s.BorderColor(theme.StrongBorder),
+		s.TextColor(theme.TextPrimary),
+		s.Hover(s.Background(theme.SurfaceHoverBG)),
+		s.Pressed(s.Background(theme.SurfacePressedBG)),
+		theme.FocusRing,
+	)
+
+	startGhostBtnStyle = s.Of(
+		s.Height(28),
+		s.Padding(0, theme.Space2),
+		s.Radius(theme.RadiusMD),
+		s.Gap(5),
+		s.Align(s.Center),
+		s.TextColor(theme.TextMuted),
+		s.Hover(s.Background(theme.SurfaceHoverBG), s.TextColor(theme.TextPrimary)),
+		s.Pressed(s.Background(theme.SurfacePressedBG)),
+		theme.FocusRing,
+	)
+
+	recentRemoveBtnStyle = s.Of(
+		s.Width(26),
+		s.Height(26),
+		s.Radius(theme.RadiusMD),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.TextColor(theme.TextMuted),
+		s.Opacity(0.5),
+		s.GroupHover(s.Opacity(1)),
+		s.Hover(s.Background(theme.SurfaceHoverBG), s.TextColor(theme.TextPrimary)),
+		s.Pressed(s.Background(theme.SurfacePressedBG)),
+		theme.FocusRing,
+	)
 )
 
 const maxCloneLogLines = 200
@@ -57,31 +117,41 @@ type Model struct {
 	CloneRunning   *ui.Signal[bool]
 	CloneLines     *ui.Signal[[]string]
 	CloneErr       *ui.Signal[string]
-	InitOpen       *ui.Signal[bool]
-	InitDest       *ui.Signal[string]
-	InitHasGit     *ui.Signal[bool]
-	InitColocate   *ui.Signal[bool]
-	InitRunning    *ui.Signal[bool]
-	InitErr        *ui.Signal[string]
-	AskpassState   *askpass.State
-	Trust          *trust.State
-	CrashReport    *crashreport.State
-	Picker         app.FolderPicker
-	ParentWin      *mygo.Window
-	OnOpenPath     func(path string)
-	OnRemoveRecent func(path string)
-	OnOpenSettings func()
-	OnDownloadJJ   func(ctx context.Context, onDone func(jjBin, jjStatus string, jjOK bool, err error))
+	InitOpen              *ui.Signal[bool]
+	InitDest              *ui.Signal[string]
+	InitHasGit            *ui.Signal[bool]
+	InitColocate          *ui.Signal[bool]
+	InitRunning           *ui.Signal[bool]
+	InitErr               *ui.Signal[string]
+	ImportOpen            *ui.Signal[bool]
+	ImportDest            *ui.Signal[string]
+	ImportGitRoot         *ui.Signal[string]
+	ImportJJRoot          *ui.Signal[string]
+	ImportRunning         *ui.Signal[bool]
+	ImportErr             *ui.Signal[string]
+	AskpassState          *askpass.State
+	Trust                 *trust.State
+	CrashReport           *crashreport.State
+	BeginnerHints         *ui.Signal[bool]
+	Guide                 *guide.State
+	Picker                app.FolderPicker
+	ParentWin             *mygo.Window
+	OnOpenPath            func(path string)
+	OnRemoveRecent        func(path string)
+	OnOpenSettings        func()
+	OnToggleBeginnerHints func(enabled bool)
+	OnDownloadJJ          func(ctx context.Context, onDone func(jjBin, jjStatus string, jjOK bool, err error))
 
-	postMu      sync.RWMutex
-	dispatchFn  func(func())
-	mu          sync.Mutex
-	ctx         context.Context
-	cancel      context.CancelFunc
-	bridgeSrv   *bridge.Server
-	cancelClone context.CancelFunc
-	cancelInit  context.CancelFunc
-	closed      bool
+	postMu       sync.RWMutex
+	dispatchFn   func(func())
+	mu           sync.Mutex
+	ctx          context.Context
+	cancel       context.CancelFunc
+	bridgeSrv    *bridge.Server
+	cancelClone  context.CancelFunc
+	cancelInit   context.CancelFunc
+	cancelImport context.CancelFunc
+	closed       bool
 }
 
 // NewModel constructs a Start Screen model initialized with recents, dialogs, askpass, and picker defaults.
@@ -110,11 +180,23 @@ func NewModel(jjStatus string, jjOK bool, recents []string, picker app.FolderPic
 		InitColocate:  ui.NewSignal(false),
 		InitRunning:   ui.NewSignal(false),
 		InitErr:       ui.NewSignal(""),
+		ImportOpen:    ui.NewSignal(false),
+		ImportDest:    ui.NewSignal(""),
+		ImportGitRoot: ui.NewSignal(""),
+		ImportJJRoot:  ui.NewSignal(""),
+		ImportRunning: ui.NewSignal(false),
+		ImportErr:     ui.NewSignal(""),
 		AskpassState:  askpass.NewState(nil),
+		BeginnerHints: ui.NewSignal(true),
 		Picker:        picker,
 		ctx:           ctx,
 		cancel:        cancel,
 	}
+	m.Guide = guide.NewState(m.BeginnerHints, func(enabled bool) {
+		if m.OnToggleBeginnerHints != nil {
+			m.OnToggleBeginnerHints(enabled)
+		}
+	})
 	if m.Picker == nil {
 		m.Picker = app.NativeFolderPicker{}
 	}
@@ -242,9 +324,11 @@ func (m *Model) Close() {
 	cancelMain := m.cancel
 	cancelClone := m.cancelClone
 	cancelInit := m.cancelInit
+	cancelImport := m.cancelImport
 	srv := m.bridgeSrv
 	m.cancelClone = nil
 	m.cancelInit = nil
+	m.cancelImport = nil
 	m.bridgeSrv = nil
 	m.mu.Unlock()
 
@@ -253,6 +337,9 @@ func (m *Model) Close() {
 	}
 	if cancelInit != nil {
 		cancelInit()
+	}
+	if cancelImport != nil {
+		cancelImport()
 	}
 	if cancelMain != nil {
 		cancelMain()
@@ -338,6 +425,137 @@ func (m *Model) InspectInitDir(dir string) {
 	hasGit := err == nil
 	m.InitHasGit.Set(hasGit)
 	m.InitColocate.Set(hasGit)
+}
+
+// DetectGitRepoRoot walks upward from dir to locate an enclosing Git repository
+// (.git directory or worktree file) and/or Jujutsu workspace (.jj directory).
+// If a .jj workspace is found at or below the Git root, jjRoot is non-empty.
+func DetectGitRepoRoot(dir string) (gitRoot, jjRoot string) {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return "", ""
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		abs = filepath.Clean(trimmed)
+	}
+	if info, stErr := os.Stat(abs); stErr == nil && !info.IsDir() {
+		abs = filepath.Dir(abs)
+	}
+	cur := abs
+	for {
+		if _, err := os.Stat(filepath.Join(cur, ".jj")); err == nil {
+			jjRoot = cur
+			if _, gErr := os.Stat(filepath.Join(cur, ".git")); gErr == nil {
+				gitRoot = cur
+			}
+			return gitRoot, jjRoot
+		}
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
+			return cur, ""
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", ""
+		}
+		cur = parent
+	}
+}
+
+// InspectImportDir checks whether dir is inside an existing Git repository (or
+// already a Jujutsu workspace) and updates ImportGitRoot and ImportJJRoot.
+func (m *Model) InspectImportDir(dir string) {
+	if m == nil || m.ImportGitRoot == nil || m.ImportJJRoot == nil {
+		return
+	}
+	gitRoot, jjRoot := DetectGitRepoRoot(dir)
+	m.ImportGitRoot.Set(gitRoot)
+	m.ImportJJRoot.Set(jjRoot)
+}
+
+// OpenImportPrompt opens the Import Git Repository dialog pre-populated with dir.
+func (m *Model) OpenImportPrompt(dir string) {
+	if m == nil {
+		return
+	}
+	m.ErrMsg.Set("")
+	m.ImportErr.Set("")
+	if trimmed := strings.TrimSpace(dir); trimmed != "" {
+		m.ImportDest.Set(trimmed)
+	}
+	m.InspectImportDir(m.ImportDest.Peek())
+	m.ImportOpen.Set(true)
+}
+
+// StartImport colocates Jujutsu onto an existing Git repository (`jj git init --colocate`)
+// without modifying Git history, then opens the workspace via OnOpenPath.
+func (m *Model) StartImport() {
+	if m == nil || m.ImportRunning.Peek() {
+		return
+	}
+	if !m.jjOKPeek() {
+		m.ImportErr.Set("jj >= 0.48.0 is required on your PATH to import Git repositories.")
+		return
+	}
+	dest := strings.TrimSpace(m.ImportDest.Peek())
+	if dest == "" {
+		m.ImportErr.Set(i18n.TPeek("start_importFolderReq"))
+		return
+	}
+	m.InspectImportDir(dest)
+	if jjRoot := m.ImportJJRoot.Peek(); jjRoot != "" {
+		m.ImportErr.Set("")
+		m.ImportOpen.Set(false)
+		if m.OnOpenPath != nil {
+			m.OnOpenPath(jjRoot)
+		}
+		return
+	}
+	gitRoot := m.ImportGitRoot.Peek()
+	if gitRoot == "" {
+		m.ImportErr.Set(i18n.TPeek("start_importNotGitErr"))
+		return
+	}
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	opCtx, cancelOp := context.WithCancel(m.ctx)
+	m.cancelImport = cancelOp
+	m.mu.Unlock()
+
+	args := jj.GitInitArgs(gitRoot, true)
+	runner := m.activeRunner()
+	m.ImportErr.Set("")
+	m.ImportRunning.Set(true)
+
+	go func() {
+		defer func() {
+			m.mu.Lock()
+			m.cancelImport = nil
+			m.mu.Unlock()
+			cancelOp()
+		}()
+		_, runErr := runner.Write(opCtx, args...)
+		m.post(func() {
+			m.ImportRunning.Set(false)
+			if runErr != nil {
+				if errors.Is(runErr, context.Canceled) {
+					m.ImportErr.Set(i18n.TPeek("start_importCancelErr"))
+					return
+				}
+				m.ImportErr.Set(runErr.Error())
+				return
+			}
+			m.ImportErr.Set("")
+			m.ImportOpen.Set(false)
+			if m.OnOpenPath != nil {
+				m.OnOpenPath(gitRoot)
+			}
+		})
+	}()
 }
 
 // CancelClone aborts an in-flight repository clone operation and dismisses any active askpass prompt.
@@ -577,6 +795,11 @@ func View(m *Model) {
 			m.InspectInitDir(dir)
 		}
 	})
+	ui.Watch(m.ImportDest.Get, func(dir, prev string) {
+		if dir != prev {
+			m.InspectImportDir(dir)
+		}
+	})
 
 	openSubmitted := func(raw string) {
 		p := strings.TrimSpace(raw)
@@ -622,61 +845,118 @@ func View(m *Model) {
 	}
 
 	ui.DynamicOn(i18n.Locale.Get, func(string) {
-		ui.Column().Role(ui.RoleMain).Label("Start screen").Style(
+		ui.Column().Role(ui.RoleMain).Label("Start screen").OnFileDrop(func(files []string) {
+			if len(files) == 0 {
+				return
+			}
+			dropped := strings.TrimSpace(files[0])
+			if dropped == "" {
+				return
+			}
+			if info, err := os.Stat(dropped); err == nil && !info.IsDir() {
+				dropped = filepath.Dir(dropped)
+			}
+			openSubmitted(dropped)
+		}).Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
 			s.Align(s.Center),
 			s.Justify(s.Center),
-			s.Padding(24),
+			s.Padding(theme.Space6),
+			s.Background(theme.ChromeBG),
 		).Children(func() {
 			ui.Column().Style(
-				s.Width(640),
+				s.Width(700),
 				s.MaxWidth(s.Percent(96)),
-				s.Gap(16),
-				s.Padding(24),
-				s.Background(s.Palette.Surface),
+				s.Gap(theme.Space4),
+				s.Padding(theme.Space6),
+				s.Background(theme.CanvasBG),
 				s.BorderWidth(1),
-				s.BorderColor(s.Palette.Border),
-				s.Radius(10),
+				s.BorderColor(theme.StrongBorder),
+				s.Radius(theme.RadiusXL),
 			).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
-					ui.Column().Style(s.Gap(2)).Children(func() {
-						ui.Text("jj-cliente").Style(s.FontSize(24), s.FontWeight(s.Bold))
-						ui.Text(i18n.TPeek("start_subtitle")).Style(theme.MutedSmall)
+				// Header: emblem + brand title on left; jj status pill + Settings button on right.
+				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill), s.Gap(theme.Space3)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space3)).Children(func() {
+						ui.Row().Style(
+							s.Width(38),
+							s.Height(38),
+							s.Radius(theme.RadiusLG),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Background(theme.RowSelectedBG),
+							s.BorderWidth(1),
+							s.BorderColor(theme.RowSelectedBorder),
+							s.TextColor(theme.AccentLink),
+						).Children(func() {
+							icons.LG(icons.FolderGit)
+						})
+						ui.Column().Style(s.Gap(2)).Children(func() {
+							ui.Text("jj-cliente").Style(theme.HeadingLG, s.TextColor(theme.TextPrimary))
+							ui.Text(i18n.TPeek("start_subtitle")).Style(theme.MutedSmall)
+						})
 					})
-					ui.Dynamic(func() {
-						statusBG := theme.BadgeLocalBMBG
-						statusFG := theme.BadgeLocalBMText
-						if !m.jjOK() {
-							statusBG = theme.BadgeConflictBG
-							statusFG = theme.BadgeConflictText
+					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space2)).Children(func() {
+						ui.Dynamic(func() {
+							statusBG := theme.BadgeLocalBMBG
+							statusFG := theme.BadgeLocalBMText
+							statusIcon := icons.Check
+							if !m.jjOK() {
+								statusBG = theme.BadgeConflictBG
+								statusFG = theme.BadgeConflictText
+								statusIcon = icons.AlertTriangle
+							}
+							status := m.jjStatus()
+							ui.Row().Style(
+								theme.Pill(statusBG, statusFG),
+								s.Gap(4),
+								s.Align(s.Center),
+							).Children(func() {
+								icons.XS(statusIcon)
+								ui.Text(status).Style(theme.MonoXS, s.NoWrap(true))
+							})
+						})
+						if m.OnOpenSettings != nil {
+							ui.ButtonBase().
+								Label(i18n.TPeek("workspace_settings")).
+								Style(startGhostBtnStyle).
+								OnClick(m.OnOpenSettings).
+								Children(func() {
+									icons.SM(icons.Settings)
+									ui.Text(i18n.TPeek("workspace_settings")).Style(s.FontSize(theme.TextSM), s.FontWeight(s.Medium))
+								})
 						}
-						ui.Text(m.jjStatus()).Style(theme.Pill(statusBG, statusFG), theme.MonoSmall)
 					})
 				})
 
+				// Missing / outdated jj banner.
 				ui.Show(func() bool { return !m.jjOK() }, func() {
 					ui.Column().Role(ui.RoleAlert).Style(
 						s.Width(s.Fill),
-						s.Gap(8),
-						s.Padding(10),
+						s.Gap(theme.Space2),
+						s.Padding(theme.Space2, theme.Space3),
 						s.Background(theme.DangerBannerBG),
 						s.BorderWidth(1),
 						s.BorderColor(theme.DangerBannerBorder),
-						s.Radius(6),
+						s.Radius(theme.RadiusMD),
 					).Children(func() {
-						ui.Text(i18n.TPeek("start_jjMissingBanner")).
-							Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
+						ui.Row().Style(s.Gap(theme.Space2), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+							icons.SM(icons.AlertTriangle).Style(s.TextColor(theme.DangerBannerText), s.Shrink(0))
+							ui.Text(i18n.TPeek("start_jjMissingBanner")).
+								Style(s.TextColor(theme.DangerBannerText), s.FontSize(theme.TextSM), s.Grow(1))
+						})
 						if m.OnDownloadJJ != nil {
-							ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+							ui.Row().Style(s.Gap(theme.Space2), s.Align(s.Center)).Children(func() {
 								ui.Button(func() string {
 									if m.DownloadingJJ != nil && m.DownloadingJJ.Get() {
 										return i18n.TfPeek("start_downloadingJJ", map[string]any{"version": jjdl.PinnedVersion})
 									}
 									return i18n.TfPeek("start_downloadJJBtn", map[string]any{"version": jjdl.PinnedVersion})
 								}).Style(
-									s.Background(s.Palette.Accent),
+									s.Background(theme.Accent),
 									s.TextColor(s.Palette.AccentText),
+									s.Radius(theme.RadiusMD),
+									s.Padding(theme.Space1, theme.Space3),
 								).Disabled(func() bool {
 									return m.DownloadingJJ != nil && m.DownloadingJJ.Get()
 								}).OnClick(func() {
@@ -686,92 +966,226 @@ func View(m *Model) {
 						}
 						ui.Show(func() bool { return m.DownloadJJErr != nil && m.DownloadJJErr.Get() != "" }, func() {
 							ui.Text(func() string { return m.DownloadJJErr.Get() }).
-								Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
+								Style(s.TextColor(theme.DangerBannerText), s.FontSize(theme.TextSM))
 						})
 					})
 				})
 
-				ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
-					ui.Button(i18n.TPeek("start_openRepoBtn")).Style(
-						s.Background(s.Palette.Accent),
-						s.TextColor(s.Palette.AccentText),
-					).OnClick(func() {
-						pickDirectory(i18n.TPeek("start_openPickerTitle"), openSubmitted)
-					})
-					ui.Button(i18n.TPeek("start_cloneRepoBtn")).OnClick(func() {
-						m.CloneErr.Set("")
-						m.CloneOpen.Set(true)
-					})
-					ui.Button(i18n.TPeek("start_initRepoBtn")).OnClick(func() {
-						m.InitErr.Set("")
-						m.InspectInitDir(m.InitDest.Peek())
-						m.InitOpen.Set(true)
-					})
-					if m.OnOpenSettings != nil {
-						ui.Button(i18n.TPeek("workspace_settings")).OnClick(m.OnOpenSettings)
-					}
+				// Primary repository action bar.
+				ui.Row().Style(s.Gap(theme.Space2), s.Width(s.Fill), s.Wrap(true)).Children(func() {
+					ui.ButtonBase().
+						Label(i18n.TPeek("start_openRepoBtn")).
+						Style(startPrimaryBtnStyle).
+						OnClick(func() {
+							pickDirectory(i18n.TPeek("start_openPickerTitle"), openSubmitted)
+						}).
+						Children(func() {
+							icons.SM(icons.FolderOpen)
+							ui.Text(i18n.TPeek("start_openRepoBtn")).Style(s.FontSize(theme.TextSM), s.FontWeight(s.Semibold), s.NoWrap(true))
+						})
+					ui.ButtonBase().
+						Label(i18n.TPeek("start_importRepoBtn")).
+						Tooltip(i18n.TPeek("start_importTip")).
+						Style(startSecondaryBtnStyle).
+						OnClick(func() {
+							m.OpenImportPrompt("")
+						}).
+						Children(func() {
+							icons.SM(icons.GitBranch).Style(s.TextColor(theme.AccentLink))
+							ui.Text(i18n.TPeek("start_importRepoBtn")).Style(s.FontSize(theme.TextSM), s.FontWeight(s.Medium), s.NoWrap(true))
+						})
+					ui.ButtonBase().
+						Label(i18n.TPeek("start_cloneRepoBtn")).
+						Style(startSecondaryBtnStyle).
+						OnClick(func() {
+							m.CloneErr.Set("")
+							m.CloneOpen.Set(true)
+						}).
+						Children(func() {
+							icons.SM(icons.Download).Style(s.TextColor(theme.TextMuted))
+							ui.Text(i18n.TPeek("start_cloneRepoBtn")).Style(s.FontSize(theme.TextSM), s.FontWeight(s.Medium), s.NoWrap(true))
+						})
+					ui.ButtonBase().
+						Label(i18n.TPeek("start_initRepoBtn")).
+						Style(startSecondaryBtnStyle).
+						OnClick(func() {
+							m.InitErr.Set("")
+							m.InspectInitDir(m.InitDest.Peek())
+							m.InitOpen.Set(true)
+						}).
+						Children(func() {
+							icons.SM(icons.FolderPlus).Style(s.TextColor(theme.TextMuted))
+							ui.Text(i18n.TPeek("start_initRepoBtn")).Style(s.FontSize(theme.TextSM), s.FontWeight(s.Medium), s.NoWrap(true))
+						})
 				})
 
-				ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+				// Direct path entry row.
+				ui.Row().Style(s.Gap(theme.Space2), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 					ui.TextInput(m.PathInput).
 						Placeholder(i18n.TPeek("start_pathPlaceholder")).
 						OnSubmit(func() {
 							openSubmitted(m.PathInput.Peek())
 						}).
-						Style(s.Grow(1), s.Width(s.Fill))
-					ui.Button(i18n.TPeek("common_open")).OnClick(func() {
-						openSubmitted(m.PathInput.Peek())
-					})
+						Style(s.Grow(1), s.Width(s.Fill), theme.FocusRing)
+					ui.Button(i18n.TPeek("common_open")).
+						Style(s.Height(30), s.Padding(0, theme.Space3), s.Radius(theme.RadiusMD), theme.FocusRing).
+						OnClick(func() {
+							openSubmitted(m.PathInput.Peek())
+						})
 				})
 
 				ui.Show(func() bool { return m.ErrMsg.Get() != "" }, func() {
-					ui.Column().Role(ui.RoleAlert).Style(
+					ui.Row().Role(ui.RoleAlert).Style(
+						theme.CompactBanner(theme.DangerBannerBG, theme.DangerBannerBorder, theme.DangerBannerText),
 						s.Width(s.Fill),
-						s.Padding(8, 10),
-						s.Background(theme.DangerBannerBG),
+						s.Radius(theme.RadiusMD),
 						s.BorderWidth(1),
-						s.BorderColor(theme.DangerBannerBorder),
-						s.Radius(6),
 					).Children(func() {
-						ui.Text(m.ErrMsg).Style(s.TextColor(theme.DangerBannerText), s.FontSize(12))
+						icons.SM(icons.AlertTriangle).Style(s.Shrink(0))
+						ui.Text(m.ErrMsg).Style(s.TextColor(theme.DangerBannerText), s.FontSize(theme.TextSM), s.Grow(1))
 					})
 				})
 
-				ui.Divider()
+				ui.Divider().Style(s.BorderColor(theme.HairlineBorder))
 
-				ui.Text(i18n.TPeek("start_recentHeader")).Style(theme.SectionHdr)
-				ui.Column().Style(s.Width(s.Fill), s.MaxHeight(220), s.Overflow(s.Scroll), s.Gap(4)).Children(func() {
+				// Recent repositories list (borderless rows inside a single hairline frame).
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Text(i18n.TPeek("start_recentHeader")).Style(theme.SectionHdr)
+					ui.Show(func() bool { return len(m.Recents.Get()) > 0 }, func() {
+						ui.Text(func() string { return fmt.Sprintf("%d", len(m.Recents.Get())) }).
+							Style(theme.MonoXS, s.TextColor(theme.TextMuted))
+					})
+				})
+
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.MaxHeight(248),
+					s.Overflow(s.Scroll),
+					s.Background(theme.SurfaceBG),
+					s.BorderWidth(1),
+					s.BorderColor(theme.HairlineBorder),
+					s.Radius(theme.RadiusMD),
+				).Children(func() {
 					ui.Dynamic(func() {
 						recents := m.Recents.Get()
 						if len(recents) == 0 {
-							ui.Text(i18n.TPeek("start_noRecents")).Style(theme.MutedSmall)
+							ui.Column().Style(
+								s.Width(s.Fill),
+								s.Padding(theme.Space6, theme.Space4),
+								s.Gap(theme.Space2),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+							).Children(func() {
+								icons.LG(icons.FolderOpen).Style(s.TextColor(theme.TextMuted))
+								ui.Text(i18n.TPeek("start_noRecents")).Style(theme.MutedSmall)
+							})
 							return
 						}
-						for _, repoPath := range recents {
+						for i, repoPath := range recents {
 							p := repoPath
-							ui.Row().Style(
+							name := filepath.Base(p)
+							isLast := i == len(recents)-1
+							rowStyle := s.Of(
 								s.Width(s.Fill),
 								s.NoShrink(true),
 								s.Align(s.Center),
-								s.Gap(8),
-								s.Padding(6, 8),
-								s.Background(s.Palette.Background),
-								s.BorderWidth(1),
-								s.BorderColor(s.Palette.Border),
-								s.Radius(6),
-							).Children(func() {
-								ui.Button(filepath.Base(p)).OnClick(func() {
-									openSubmitted(p)
-								})
-								ui.Text(p).Style(theme.MutedSmall, s.Grow(1), s.Width(s.Fill), s.MinWidth(0)).TruncateMiddle()
-								if m.OnRemoveRecent != nil {
-									ui.Button(i18n.TPeek("common_remove")).OnClick(func() {
-										m.OnRemoveRecent(p)
+								s.Gap(theme.Space2),
+								s.Padding(theme.Space2, theme.Space3),
+								theme.RowHover,
+							)
+							if !isLast {
+								rowStyle = s.Of(rowStyle, s.BorderWidth(0, 0, 1, 0), s.BorderColor(theme.HairlineBorder))
+							}
+							ui.Row().Group().Style(rowStyle).Children(func() {
+								ui.ButtonBase().
+									Label(name).
+									Tooltip(p).
+									Style(
+										s.Grow(1),
+										s.MinWidth(0),
+										s.Gap(theme.Space2),
+										s.Align(s.Center),
+										s.Radius(theme.RadiusSM),
+										theme.FocusRing,
+									).
+									OnClick(func() {
+										openSubmitted(p)
+									}).
+									Children(func() {
+										icons.SM(icons.FolderGit).Style(s.TextColor(theme.AccentLink), s.Shrink(0))
+										ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+											ui.Text(name).Style(
+												s.FontSize(theme.TextMD),
+												s.FontWeight(s.Semibold),
+												s.TextColor(theme.TextPrimary),
+												s.NoWrap(true),
+												s.MaxLines(1),
+											)
+											ui.Text(p).Style(
+												theme.MonoXS,
+												s.TextColor(theme.TextMuted),
+												s.Width(s.Fill),
+												s.MinWidth(0),
+											).TruncateMiddle()
+										})
 									})
+								if m.OnRemoveRecent != nil {
+									ui.ButtonBase().
+										Label(i18n.TPeek("common_remove")).
+										Tooltip(i18n.TPeek("common_remove")).
+										Style(recentRemoveBtnStyle).
+										OnClick(func() {
+											m.OnRemoveRecent(p)
+										}).
+										Children(func() {
+											icons.XS(icons.Close)
+										})
 								}
 							})
 						}
 					})
+				})
+
+				// Beginner onboarding footer: quick entry to the Git → jj Guide.
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(theme.Space2, theme.Space3),
+					s.Gap(theme.Space2),
+					s.Align(s.Center),
+					s.Justify(s.SpaceBetween),
+					s.Background(theme.SurfaceBG),
+					s.BorderWidth(1),
+					s.BorderColor(theme.HairlineBorder),
+					s.Radius(theme.RadiusMD),
+				).Children(func() {
+					ui.Row().Style(s.Gap(theme.Space2), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+						icons.SM(icons.BookOpen).Style(s.TextColor(theme.AccentLink), s.Shrink(0))
+						ui.Text(i18n.TPeek("hint_startColocated")).Style(theme.MutedSmall, s.Grow(1))
+					})
+					ui.ButtonBase().
+						Label(i18n.TPeek("guide_button")).
+						Style(
+							s.Height(26),
+							s.Padding(0, theme.Space2),
+							s.Radius(theme.RadiusMD),
+							s.Gap(5),
+							s.Align(s.Center),
+							s.Shrink(0),
+							s.Background(theme.RowSelectedBG),
+							s.BorderWidth(1),
+							s.BorderColor(theme.RowSelectedBorder),
+							s.TextColor(theme.AccentLink),
+							s.Hover(s.Background(theme.SurfaceHoverBG)),
+							theme.FocusRing,
+						).
+						OnClick(func() {
+							if m.Guide != nil {
+								m.Guide.Show(0)
+							}
+						}).
+						Children(func() {
+							ui.Text(i18n.TPeek("guide_button")).Style(s.FontSize(theme.TextSM), s.FontWeight(s.Semibold), s.NoWrap(true))
+						})
 				})
 			})
 		})
@@ -958,6 +1372,149 @@ func View(m *Model) {
 		})
 	})
 
+	// Import Git Repository modal.
+	ui.Dialog(m.ImportOpen, func(panel ui.Element) {
+		panel.Style(
+			s.Width(560),
+			s.MaxWidth(s.Percent(94)),
+			s.Padding(theme.Space5),
+			s.Gap(theme.Space3),
+			s.Background(theme.CanvasBG),
+			s.BorderWidth(1),
+			s.BorderColor(theme.StrongBorder),
+			s.Radius(theme.RadiusXL),
+		)
+		ui.DynamicOn(i18n.Locale.Get, func(string) {
+			ui.Column().Style(s.Gap(theme.Space3), s.Width(s.Fill)).Children(func() {
+				ui.Row().Style(s.Gap(theme.Space2), s.Align(s.Center)).Children(func() {
+					ui.Row().Style(
+						s.Width(30),
+						s.Height(30),
+						s.Radius(theme.RadiusMD),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Background(theme.RowSelectedBG),
+						s.BorderWidth(1),
+						s.BorderColor(theme.RowSelectedBorder),
+						s.TextColor(theme.AccentLink),
+						s.Shrink(0),
+					).Children(func() {
+						icons.SM(icons.GitBranch)
+					})
+					ui.Text(i18n.TPeek("start_importTitle")).Role(ui.RoleHeading).Style(theme.HeadingMD, s.TextColor(theme.TextPrimary))
+				})
+
+				ui.Text(i18n.TPeek("start_importDesc")).Style(theme.MutedSmall)
+
+				ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space1)).Children(func() {
+					ui.Text(i18n.TPeek("start_importFolderLabel")).Style(s.FontSize(theme.TextSM), s.FontWeight(s.Semibold), s.TextColor(theme.TextPrimary))
+					ui.Row().Style(s.Gap(theme.Space2), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+						ui.TextInput(m.ImportDest).
+							Placeholder(i18n.TPeek("start_importFolderPlaceholder")).
+							OnChange(func() {
+								m.InspectImportDir(m.ImportDest.Peek())
+							}).
+							OnSubmit(func() {
+								m.StartImport()
+							}).
+							Label("Import Git Folder").
+							Style(s.Grow(1), s.Width(s.Fill), theme.FocusRing)
+						ui.Button(i18n.TPeek("common_browse")).
+							Label("Browse Git repository").
+							Disabled(m.ImportRunning.Get).
+							OnClick(func() {
+								pickDirectory(i18n.TPeek("start_importPickTitle"), func(dir string) {
+									m.ImportDest.Set(dir)
+									m.InspectImportDir(dir)
+								})
+							})
+					})
+				})
+
+				// Live Git / jj repository status feedback.
+				ui.Show(func() bool { return m.ImportJJRoot.Get() != "" }, func() {
+					ui.Row().Style(
+						theme.CompactBanner(theme.InfoBannerBG, theme.InfoBannerBorder, theme.InfoBannerText),
+						s.Width(s.Fill),
+						s.Radius(theme.RadiusMD),
+						s.BorderWidth(1),
+					).Children(func() {
+						icons.SM(icons.Check).Style(s.Shrink(0))
+						ui.Text(func() string {
+							return i18n.Tf("start_importAlreadyJJBanner", map[string]any{"path": m.ImportJJRoot.Get()})
+						}).Style(s.FontSize(theme.TextSM), s.TextColor(theme.InfoBannerText), s.Grow(1))
+					})
+				})
+				ui.Show(func() bool { return m.ImportJJRoot.Get() == "" && m.ImportGitRoot.Get() != "" }, func() {
+					ui.Row().Style(
+						theme.CompactBanner(theme.BadgeLocalBMBG, theme.RowSelectedBorder, theme.BadgeLocalBMText),
+						s.Width(s.Fill),
+						s.Radius(theme.RadiusMD),
+						s.BorderWidth(1),
+					).Children(func() {
+						icons.SM(icons.Check).Style(s.Shrink(0))
+						ui.Text(func() string {
+							return i18n.Tf("start_importReadyBanner", map[string]any{"path": m.ImportGitRoot.Get()})
+						}).Style(s.FontSize(theme.TextSM), s.TextColor(theme.BadgeLocalBMText), s.Grow(1))
+					})
+				})
+				ui.Show(func() bool {
+					return strings.TrimSpace(m.ImportDest.Get()) != "" && m.ImportJJRoot.Get() == "" && m.ImportGitRoot.Get() == ""
+				}, func() {
+					ui.Row().Style(
+						theme.CompactBanner(theme.WarnBannerBG, theme.WarnBannerBorder, theme.WarnBannerText),
+						s.Width(s.Fill),
+						s.Radius(theme.RadiusMD),
+						s.BorderWidth(1),
+					).Children(func() {
+						icons.SM(icons.AlertTriangle).Style(s.Shrink(0))
+						ui.Text(i18n.TPeek("start_importNotGitBanner")).Style(s.FontSize(theme.TextSM), s.TextColor(theme.WarnBannerText), s.Grow(1))
+					})
+				})
+
+				ui.Show(func() bool { return m.ImportErr.Get() != "" }, func() {
+					ui.Row().Role(ui.RoleAlert).Style(
+						theme.CompactBanner(theme.DangerBannerBG, theme.DangerBannerBorder, theme.DangerBannerText),
+						s.Width(s.Fill),
+						s.Radius(theme.RadiusMD),
+						s.BorderWidth(1),
+					).Children(func() {
+						icons.SM(icons.AlertTriangle).Style(s.Shrink(0))
+						ui.Text(m.ImportErr.Get).Style(s.TextColor(theme.DangerBannerText), s.FontSize(theme.TextSM), s.Grow(1))
+					})
+				})
+
+				ui.Row().Style(s.Justify(s.End), s.Gap(theme.Space2), s.Width(s.Fill), s.PaddingTop(theme.Space1)).Children(func() {
+					ui.Button(i18n.TPeek("common_close")).
+						Label("Close Import").
+						Disabled(m.ImportRunning.Get).
+						OnClick(func() { m.ImportOpen.Set(false) })
+					ui.Button(func() string {
+						if m.ImportRunning.Get() {
+							return i18n.T("start_importImporting")
+						}
+						if m.ImportJJRoot.Get() != "" {
+							return i18n.T("start_importOpenExistingBtn")
+						}
+						return i18n.T("start_importBtn")
+					}).Style(
+						s.Background(theme.Accent),
+						s.TextColor(s.Palette.AccentText),
+						s.Radius(theme.RadiusMD),
+						s.Padding(0, theme.Space3),
+					).Disabled(func() bool {
+						if !m.jjOK() || m.ImportRunning.Get() {
+							return true
+						}
+						return m.ImportGitRoot.Get() == "" && m.ImportJJRoot.Get() == ""
+					}).OnClick(func() {
+						m.StartImport()
+					})
+				})
+			})
+		})
+	})
+
 	if m.AskpassState != nil {
 		askpass.View(m.AskpassState)
 	}
@@ -966,5 +1523,8 @@ func View(m *Model) {
 	}
 	if m.CrashReport != nil {
 		crashreport.View(m.CrashReport)
+	}
+	if m.Guide != nil {
+		guide.View(m.Guide)
 	}
 }

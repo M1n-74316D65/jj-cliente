@@ -51,7 +51,7 @@ func paintGraphRow(p *ui.Painter, r ui.Rect, rl graph.RowLayout) {
 		return r.X + lanePadX + float32(lane)*laneStridePx
 	}
 
-	nodeY := r.Y + r.H*0.42
+	nodeY := r.Y + r.H*0.46
 	if nodeY < r.Y+10 {
 		nodeY = r.Y + r.H*0.5
 	}

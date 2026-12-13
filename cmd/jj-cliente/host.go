@@ -19,6 +19,7 @@ import (
 	"github.com/M1n-74316D65/jj-cliente/internal/jj"
 	"github.com/M1n-74316D65/jj-cliente/internal/jjdl"
 	"github.com/M1n-74316D65/jj-cliente/internal/repo"
+	"github.com/M1n-74316D65/jj-cliente/internal/theme"
 	"github.com/M1n-74316D65/jj-cliente/internal/updater"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/crashreport"
 	"github.com/M1n-74316D65/jj-cliente/internal/views/settings"
@@ -115,6 +116,12 @@ func (h *mygoHost) OpenSettings(mgr *app.WindowManager) {
 			if updateStart && startToUpdate != nil {
 				startToUpdate.SetJJStatus(jjBin, jjStatus, jjOK)
 			}
+			h.mu.Lock()
+			startForHints := h.startModel
+			h.mu.Unlock()
+			if startForHints != nil && startForHints.BeginnerHints != nil {
+				startForHints.BeginnerHints.Set(mgr.Prefs().BeginnerHints())
+			}
 
 			for _, ws := range openRepos {
 				model := ws
@@ -137,7 +144,9 @@ func (h *mygoHost) OpenSettings(mgr *app.WindowManager) {
 		MinHeight: 460,
 		StateKey:  "settings",
 		Content: ui.View(func() {
-			settings.View(st)
+			theme.Root(func() {
+				settings.View(st)
+			})
 		}),
 	})
 	st.ParentWin = win
@@ -222,6 +231,28 @@ func (h *mygoHost) OpenStartScreen(mgr *app.WindowManager) app.WindowHandle {
 			m.ErrMsg.Set(dec.Err.Error())
 		}
 	}, nil)
+	if m.BeginnerHints != nil {
+		m.BeginnerHints.Set(mgr.Prefs().BeginnerHints())
+	}
+	m.OnToggleBeginnerHints = func(enabled bool) {
+		_ = mgr.Prefs().SetBeginnerHints(enabled)
+		h.mu.Lock()
+		models := make([]*workspace.Model, 0, len(h.repoModels))
+		for _, ws := range h.repoModels {
+			if ws != nil {
+				models = append(models, ws)
+			}
+		}
+		h.mu.Unlock()
+		for _, ws := range models {
+			model := ws
+			if post := model.GetPost(); post != nil {
+				post(func() { model.ReloadPreferences() })
+			} else {
+				model.ReloadPreferences()
+			}
+		}
+	}
 
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:     "jj-cliente",
@@ -231,7 +262,9 @@ func (h *mygoHost) OpenStartScreen(mgr *app.WindowManager) app.WindowHandle {
 		MinHeight: 420,
 		StateKey:  "start-screen",
 		Content: ui.View(func() {
-			start.View(m)
+			theme.Root(func() {
+				start.View(m)
+			})
 		}),
 	})
 	m.ParentWin = win
@@ -273,12 +306,28 @@ func (h *mygoHost) RequestOpenRepo(mgr *app.WindowManager, dir string) {
 	}
 	dec := mgr.OpenRepo(dir, false)
 	if dec.Err != nil {
+		if errors.Is(dec.Err, jj.ErrNotWorkspace) {
+			if gitRoot, jjRoot := start.DetectGitRepoRoot(dir); gitRoot != "" && jjRoot == "" {
+				h.ShowImportGitPrompt(mgr, gitRoot)
+				return
+			}
+		}
 		h.ShowStartError(mgr, dec.Err.Error())
 		return
 	}
 	if dec.NeedsTrust {
 		h.ShowTrustPrompt(mgr, dec.Report)
 	}
+}
+
+// ShowImportGitPrompt opens the Start Screen if needed and opens the Import Git
+// Repository dialog pre-populated with gitRoot.
+func (h *mygoHost) ShowImportGitPrompt(mgr *app.WindowManager, gitRoot string) {
+	m := h.currentStartModel(mgr)
+	if m == nil {
+		return
+	}
+	m.OpenImportPrompt(gitRoot)
 }
 
 // ShowTrustPrompt opens the Start Screen if needed and displays the repository
@@ -396,7 +445,9 @@ func (h *mygoHost) OpenRepoWindow(mgr *app.WindowManager, key string, layout jj.
 		MinHeight: 480,
 		StateKey:  "repo-" + shortStateHash(key),
 		Content: ui.View(func() {
-			wsModel.View()
+			theme.Root(func() {
+				wsModel.View()
+			})
 			watchStarted.Do(func() {
 				if err := svc.StartWatching(); err != nil {
 					wsModel.NotifyWatchWarning(err.Error())

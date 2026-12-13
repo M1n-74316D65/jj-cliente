@@ -373,3 +373,138 @@ func TestStartScreen_DownloadJJFlow(t *testing.T) {
 		t.Fatalf("untracked UI elements in download jj test: %v", u)
 	}
 }
+
+func TestDetectGitRepoRoot(t *testing.T) {
+	tmpRoot := t.TempDir()
+	gitRepo := filepath.Join(tmpRoot, "my-git-repo")
+	gitNested := filepath.Join(gitRepo, "src", "pkg")
+	if err := os.MkdirAll(filepath.Join(gitRepo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(gitNested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	colocated := filepath.Join(tmpRoot, "already-jj")
+	if err := os.MkdirAll(filepath.Join(colocated, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(colocated, ".jj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	plain := filepath.Join(tmpRoot, "plain-folder")
+	if err := os.MkdirAll(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if g, j := start.DetectGitRepoRoot(gitNested); g != gitRepo || j != "" {
+		t.Fatalf("DetectGitRepoRoot(nested) = (%q, %q), want (%q, \"\")", g, j, gitRepo)
+	}
+	if g, j := start.DetectGitRepoRoot(colocated); g != colocated || j != colocated {
+		t.Fatalf("DetectGitRepoRoot(colocated) = (%q, %q), want (%q, %q)", g, j, colocated, colocated)
+	}
+	if g, j := start.DetectGitRepoRoot(plain); g != "" || j != "" {
+		t.Fatalf("DetectGitRepoRoot(plain) = (%q, %q), want (\"\", \"\")", g, j)
+	}
+}
+
+func TestStartScreen_ImportGitRepoFlow(t *testing.T) {
+	tmpRoot := t.TempDir()
+	gitRepo := filepath.Join(tmpRoot, "legacy-git-app")
+	gitSubdir := filepath.Join(gitRepo, "cmd")
+	if err := os.MkdirAll(filepath.Join(gitRepo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(gitSubdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	alreadyJJ := filepath.Join(tmpRoot, "colocated-app")
+	if err := os.MkdirAll(filepath.Join(alreadyJJ, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(alreadyJJ, ".jj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	plainDir := filepath.Join(tmpRoot, "not-a-repo")
+	if err := os.MkdirAll(plainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	m := start.NewModel("jj 0.48.0", true, nil, &app.FakeFolderPicker{Path: gitSubdir})
+	m.AskpassState.SetStore(askpass.NewFallbackStore(askpass.NewMemorySecretStore()))
+	t.Cleanup(m.Close)
+
+	runner := &fakeRunner{}
+	m.Runner = runner
+
+	var opened []string
+	m.OnOpenPath = func(p string) { opened = append(opened, p) }
+
+	tt := ui.NewTester(func() { start.View(m) }, 960, 680)
+	t.Cleanup(tt.Close)
+
+	// 1. Clicking Import Git Repo… opens the modal; picking a subdirectory of a Git repo resolves to the Git root.
+	if err := tt.Click("Import Git Repo…"); err != nil {
+		t.Fatalf("Click Import Git Repo…: %v", err)
+	}
+	if err := tt.Click("Browse Git repository"); err != nil {
+		t.Fatalf("Click Browse Git repository: %v", err)
+	}
+	waitStartUI(t, tt, "Git repository detected banner visible", func() bool {
+		return m.ImportGitRoot.Peek() == gitRepo && m.ImportJJRoot.Peek() == "" && tt.HasText("Git repository found at")
+	})
+
+	if err := tt.Click("Import & Open"); err != nil {
+		t.Fatalf("Click Import & Open: %v", err)
+	}
+	waitStartUI(t, tt, "Import colocates and opens repo", func() bool {
+		return !m.ImportRunning.Peek() && !m.ImportOpen.Peek() && len(opened) == 1
+	})
+
+	wantCalls := [][]string{jj.GitInitArgs(gitRepo, true)}
+	if !reflect.DeepEqual(runner.calls, wantCalls) {
+		t.Fatalf("import calls = %#v, want %#v", runner.calls, wantCalls)
+	}
+	if opened[0] != gitRepo {
+		t.Fatalf("opened[0] = %q, want %q", opened[0], gitRepo)
+	}
+
+	// 2. Plain directory shows warning banner and does not invoke jj git init.
+	m.OpenImportPrompt(plainDir)
+	tt.Frame()
+	if !tt.HasText("No .git repository found") {
+		t.Fatalf("expected non-git warning banner; texts=%q", tt.Texts())
+	}
+
+	// 3. Already-jj workspace switches CTA to Open Workspace and opens directly without calling jj git init.
+	m.OpenImportPrompt(alreadyJJ)
+	tt.Frame()
+	if !tt.HasText("already a Jujutsu workspace") {
+		t.Fatalf("expected already-jj banner; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Open Workspace"); err != nil {
+		t.Fatalf("Click Open Workspace: %v", err)
+	}
+	waitStartUI(t, tt, "Open Workspace opens directly", func() bool {
+		return !m.ImportOpen.Peek() && len(opened) == 2
+	})
+	if opened[1] != alreadyJJ {
+		t.Fatalf("opened[1] = %q, want %q", opened[1], alreadyJJ)
+	}
+	if len(runner.calls) != 1 {
+		t.Fatalf("expected no extra jj git init calls for already-jj repo, got %#v", runner.calls)
+	}
+
+	if u := tt.Untracked(); len(u) != 0 {
+		t.Fatalf("untracked UI elements in import git test: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) != 0 {
+		t.Fatalf("owned writes in import git test: %v", ow)
+	}
+	if se := tt.StaticEffects(); len(se) != 0 {
+		t.Fatalf("static effects in import git test: %v", se)
+	}
+}

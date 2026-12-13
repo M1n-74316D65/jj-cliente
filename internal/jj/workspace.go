@@ -8,6 +8,10 @@ import (
 	"strings"
 )
 
+// ErrNotWorkspace is returned by ResolveWorkspace when no .jj directory exists
+// at or above the requested start directory.
+var ErrNotWorkspace = errors.New("not a jujutsu workspace")
+
 // WorkspaceLayout describes a resolved Jujutsu workspace on disk, including
 // whether it is a secondary workspace (where .jj/repo is a pointer file) and
 // whether it is colocated with a Git repository or Git worktree.
@@ -66,7 +70,7 @@ func ResolveWorkspace(startDir string) (WorkspaceLayout, error) {
 
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return WorkspaceLayout{}, fmt.Errorf("not a jujutsu workspace: no .jj directory found at or above %s", absStart)
+			return WorkspaceLayout{}, fmt.Errorf("%w: no .jj directory found at or above %s", ErrNotWorkspace, absStart)
 		}
 		cur = parent
 	}

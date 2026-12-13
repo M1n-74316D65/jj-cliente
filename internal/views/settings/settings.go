@@ -20,8 +20,64 @@ import (
 
 	"github.com/M1n-74316D65/jj-cliente/internal/app"
 	"github.com/M1n-74316D65/jj-cliente/internal/i18n"
+	"github.com/M1n-74316D65/jj-cliente/internal/icons"
 	"github.com/M1n-74316D65/jj-cliente/internal/keymap"
 	"github.com/M1n-74316D65/jj-cliente/internal/theme"
+)
+
+const (
+	sectionGeneral = "general"
+	sectionDiff    = "diff"
+	sectionPresets = "presets"
+	sectionKeymap  = "keymap"
+)
+
+var (
+	settingsNavBtnStyle = s.Of(
+		s.Width(s.Fill),
+		s.Height(30),
+		s.Padding(0, theme.Space2),
+		s.Radius(theme.RadiusMD),
+		s.Gap(theme.Space2),
+		s.Align(s.Center),
+		s.Justify(s.Start),
+		s.TextColor(theme.TextMuted),
+		s.Hover(s.Background(theme.SurfaceHoverBG), s.TextColor(theme.TextPrimary)),
+		s.Pressed(s.Background(theme.SurfacePressedBG)),
+		theme.FocusRing,
+	)
+
+	settingsNavActiveStyle = s.Of(
+		s.Background(theme.RowSelectedBG),
+		s.TextColor(theme.AccentLink),
+	)
+
+	settingsStepperBtnStyle = s.Of(
+		s.Width(28),
+		s.Height(28),
+		s.Radius(theme.RadiusMD),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(theme.SurfaceBG),
+		s.BorderWidth(1),
+		s.BorderColor(theme.StrongBorder),
+		s.TextColor(theme.TextPrimary),
+		s.Hover(s.Background(theme.SurfaceHoverBG)),
+		s.Pressed(s.Background(theme.SurfacePressedBG)),
+		theme.FocusRing,
+	)
+
+	settingsPresetRemoveBtnStyle = s.Of(
+		s.Width(24),
+		s.Height(24),
+		s.Radius(theme.RadiusSM),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.TextColor(theme.TextMuted),
+		s.Hover(s.Background(theme.SurfaceHoverBG), s.TextColor(theme.TextPrimary)),
+		s.Pressed(s.Background(theme.SurfacePressedBG)),
+		theme.FocusRing,
+	)
 )
 
 // Options configures a Settings State instance.
@@ -52,12 +108,14 @@ type State struct {
 	DiffContextStr    *ui.Signal[string]
 	DiffContextErr    *ui.Signal[string]
 	AutoSnapshot      *ui.Signal[bool]
+	BeginnerHints     *ui.Signal[bool]
 	Presets           *ui.Signal[[]string]
 	PresetDraft       *ui.Signal[string]
 	GlobalShortcuts   map[string]*ui.Signal[ui.KeyShortcut]
 	SingleCapturingID *ui.Signal[string]
 	KeymapVersion     *ui.Signal[int]
 	KeymapErr         *ui.Signal[string]
+	ActiveSection     *ui.Signal[string]
 
 	post func(func())
 }
@@ -98,12 +156,14 @@ func NewState(opts Options) *State {
 		DiffContextStr:    ui.NewSignal(strconv.Itoa(prefs.DiffContextLines())),
 		DiffContextErr:    ui.NewSignal(""),
 		AutoSnapshot:      ui.NewSignal(prefs.AutoSnapshot()),
+		BeginnerHints:     ui.NewSignal(prefs.BeginnerHints()),
 		Presets:           ui.NewSignalFunc(prefs.RevsetPresets(), nil),
 		PresetDraft:       ui.NewSignal(""),
 		GlobalShortcuts:   globalSigs,
 		SingleCapturingID: ui.NewSignal(""),
 		KeymapVersion:     ui.NewSignal(0),
 		KeymapErr:         ui.NewSignal(""),
+		ActiveSection:     ui.NewSignal(sectionGeneral),
 	}
 
 	st.refreshInitialJJStatus()
@@ -553,6 +613,12 @@ func View(st *State) {
 			st.notifyChanged()
 		}
 	})
+	ui.Watch(st.BeginnerHints.Get, func(on, _ bool) {
+		if st.Prefs.BeginnerHints() != on {
+			_ = st.Prefs.SetBeginnerHints(on)
+			st.notifyChanged()
+		}
+	})
 	for _, spec := range keymap.SpecsForScope(keymap.ScopeGlobal) {
 		actionID := spec.ID
 		sig := st.GlobalShortcuts[actionID]
@@ -565,249 +631,434 @@ func View(st *State) {
 	}
 
 	ui.DynamicOn(i18n.Locale.Get, func(string) {
-		ui.Column().Style(
+		var generalSec, diffSec, presetsSec, keymapSec ui.Element
+
+		renderNavItem := func(id string, icon *ui.SVG, label string, target *ui.Element) {
+			ui.ButtonBase().
+				Label(label).
+				Style(
+					settingsNavBtnStyle,
+					s.When(func() bool { return st.ActiveSection.Get() == id }, settingsNavActiveStyle),
+				).
+				OnClick(func() {
+					st.ActiveSection.Set(id)
+					if target != nil {
+						target.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start})
+					}
+				}).
+				Children(func() {
+					icons.SM(icon).Style(s.Shrink(0))
+					ui.Text(label).Style(s.FontSize(theme.TextSM), s.FontWeight(s.Medium), s.NoWrap(true))
+				})
+		}
+
+		ui.Row().Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
-			s.Overflow(s.Scroll),
-			s.Padding(20),
-			s.Gap(16),
-			s.Background(s.Palette.Background),
+			s.Background(theme.CanvasBG),
 		).Children(func() {
-			// Header
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Text(i18n.TPeek("settings_title")).Role(ui.RoleHeading).Style(s.FontSize(20), s.FontWeight(s.Bold))
-				ui.Text(i18n.TPeek("settings_subtitle")).Style(theme.MutedSmall)
-			})
-
-			// Section 1: General
-			renderSectionCard(i18n.TPeek("settings_sectionGeneral"), func() {
-				// jj Binary Path
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					ui.Text(i18n.TPeek("settings_jjPathLabel")).Style(s.FontSize(13), s.FontWeight(s.Semibold))
-					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-						ui.TextInput(st.JJPath).
-							Placeholder(i18n.TPeek("settings_jjPathPlaceholder")).
-							OnSubmit(func() { st.ValidateBinaryPath() }).
-							Label(i18n.TPeek("settings_jjPathLabel")).
-							Style(s.Grow(1), theme.FocusRing)
-						ui.Button(i18n.TPeek("settings_jjPathBrowse")).
-							Style(s.Padding(6, 12)).
-							OnClick(func() { st.BrowseJJPath() })
-						ui.Button(i18n.TPeek("settings_jjPathValidate")).
-							Style(s.Padding(6, 12)).
-							OnClick(func() { st.ValidateBinaryPath() })
-						ui.Button(i18n.TPeek("settings_jjPathAuto")).
-							Style(s.Padding(6, 12)).
-							OnClick(func() { st.ClearJJPath() })
+			// Left navigation rail (NetPulse / macOS Settings two-pane layout).
+			ui.Column().Style(
+				theme.SidebarPane,
+				s.Width(theme.SettingsSidebarW),
+				s.Shrink(0),
+				s.Height(s.Fill),
+				s.Padding(theme.Space4, theme.Space3),
+				s.Justify(s.SpaceBetween),
+			).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Padding(0, theme.Space2), s.Gap(2)).Children(func() {
+						ui.Text(i18n.TPeek("settings_title")).Role(ui.RoleHeading).Style(theme.HeadingMD, s.TextColor(theme.TextPrimary))
+						ui.Text(i18n.TPeek("settings_subtitle")).Style(theme.Caption)
 					})
-					ui.Show(func() bool { return st.JJStatus.Get() != "" && st.JJValid.Get() }, func() {
-						ui.Text(st.JJStatus.Get).Style(theme.MutedSmall)
-					})
-					ui.Show(func() bool { return st.JJStatus.Get() != "" && !st.JJValid.Get() }, func() {
-						ui.Text(st.JJStatus.Get).Style(s.TextColor(s.Palette.Danger), s.FontSize(12))
+					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+						renderNavItem(sectionGeneral, icons.Sliders, i18n.TPeek("settings_sectionGeneral"), &generalSec)
+						renderNavItem(sectionDiff, icons.FileDiff, i18n.TPeek("settings_sectionDiff"), &diffSec)
+						renderNavItem(sectionPresets, icons.Filter, i18n.TPeek("settings_sectionPresets"), &presetsSec)
+						renderNavItem(sectionKeymap, icons.Keyboard, i18n.TPeek("settings_sectionKeymap"), &keymapSec)
 					})
 				})
 
-				// Theme & Language row
-				ui.Row().Style(s.Width(s.Fill), s.Gap(16), s.Align(s.Center)).Children(func() {
-					ui.Column().Style(s.Gap(6), s.Grow(1)).Children(func() {
-						ui.Text(i18n.TPeek("settings_themeLabel")).Style(s.FontSize(13), s.FontWeight(s.Semibold))
-						ui.Segmented(
-							st.ThemeIdx,
-							i18n.TPeek("settings_themeSystem"),
-							i18n.TPeek("settings_themeLight"),
-							i18n.TPeek("settings_themeDark"),
-						).Label(i18n.TPeek("settings_themeLabel"))
-					})
-					ui.Column().Style(s.Gap(6), s.Grow(1)).Children(func() {
-						ui.Text(i18n.TPeek("settings_langLabel")).Style(s.FontSize(13), s.FontWeight(s.Semibold))
-						ui.Segmented(
-							st.LangIdx,
-							i18n.TPeek("settings_langEn"),
-							i18n.TPeek("settings_langEs"),
-						).Label(i18n.TPeek("settings_langLabel"))
+				// Sidebar footer: live jj health indicator.
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.PaddingTop(theme.Space3),
+					s.BorderWidth(1, 0, 0, 0),
+					s.BorderColor(theme.HairlineBorder),
+					s.Gap(2),
+				).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center), s.Overflow(s.Clip)).Children(func() {
+						ui.Show(st.JJValid.Get, func() {
+							icons.XS(icons.Check).Style(s.TextColor(theme.DiffAddText), s.Shrink(0))
+						})
+						ui.Show(func() bool { return !st.JJValid.Get() }, func() {
+							icons.XS(icons.AlertTriangle).Style(s.TextColor(theme.DangerBannerText), s.Shrink(0))
+						})
+						ui.Text(func() string {
+							if str := st.JJStatus.Get(); str != "" {
+								return str
+							}
+							return "jj"
+						}).Style(theme.MonoXS, s.TextColor(theme.TextMuted), s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.Overflow(s.Clip), s.Ellipsis("…"))
 					})
 				})
-
-				// Auto-snapshot checkbox
-				ui.Checkbox(st.AutoSnapshot, i18n.TPeek("settings_autoSnapshotLabel")).
-					Style(theme.FocusRing)
 			})
 
-			// Section 2: Diff
-			renderSectionCard(i18n.TPeek("settings_sectionDiff"), func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(16), s.Align(s.Start)).Children(func() {
-					ui.Column().Style(s.Gap(6), s.Grow(1)).Children(func() {
-						ui.Text(i18n.TPeek("settings_diffLayoutLabel")).Style(s.FontSize(13), s.FontWeight(s.Semibold))
-						ui.Segmented(
-							st.DiffLayoutIdx,
-							i18n.TPeek("settings_diffLayoutUnified"),
-							i18n.TPeek("settings_diffLayoutSplit"),
-						).Label(i18n.TPeek("settings_diffLayoutLabel"))
-					})
+			// Right scrollable content pane with capped readable measure (680px).
+			ui.Column().Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Height(s.Fill),
+				s.Overflow(s.Scroll),
+				s.Padding(theme.Space5, theme.Space6),
+				s.Background(theme.CanvasBG),
+			).Children(func() {
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.MaxWidth(theme.SettingsMaxContentW),
+					s.Gap(theme.Space5),
+				).Children(func() {
+					// Section 1: General
+					renderSectionCard(&generalSec, i18n.TPeek("settings_sectionGeneral"), func() {
+						// jj Binary Path
+						ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
+							ui.Text(i18n.TPeek("settings_jjPathLabel")).Style(s.FontSize(theme.TextSM), s.FontWeight(s.Semibold), s.TextColor(theme.TextPrimary))
+							ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space2), s.Align(s.Center)).Children(func() {
+								ui.TextInput(st.JJPath).
+									Placeholder(i18n.TPeek("settings_jjPathPlaceholder")).
+									OnSubmit(func() { st.ValidateBinaryPath() }).
+									Label(i18n.TPeek("settings_jjPathLabel")).
+									Style(s.Grow(1), theme.FocusRing)
+								ui.Button(i18n.TPeek("settings_jjPathBrowse")).
+									Style(s.Height(28), s.Padding(0, theme.Space3), s.Radius(theme.RadiusMD)).
+									OnClick(func() { st.BrowseJJPath() })
+								ui.Button(i18n.TPeek("settings_jjPathValidate")).
+									Style(s.Height(28), s.Padding(0, theme.Space3), s.Radius(theme.RadiusMD)).
+									OnClick(func() { st.ValidateBinaryPath() })
+								ui.Button(i18n.TPeek("settings_jjPathAuto")).
+									Style(s.Height(28), s.Padding(0, theme.Space3), s.Radius(theme.RadiusMD)).
+									OnClick(func() { st.ClearJJPath() })
+							})
+							ui.Show(func() bool { return st.JJStatus.Get() != "" && st.JJValid.Get() }, func() {
+								ui.Text(st.JJStatus.Get).Style(theme.MutedSmall)
+							})
+							ui.Show(func() bool { return st.JJStatus.Get() != "" && !st.JJValid.Get() }, func() {
+								ui.Text(st.JJStatus.Get).Style(s.TextColor(theme.DangerBannerText), s.FontSize(theme.TextSM))
+							})
+						})
 
-					ui.Column().Style(s.Gap(6), s.Width(220)).Children(func() {
-						ui.Text(i18n.TPeek("settings_diffContextLabel")).Style(s.FontSize(13), s.FontWeight(s.Semibold))
-						ui.TextInput(st.DiffContextStr).
-							OnChange(func() { st.CommitDiffContext() }).
-							OnSubmit(func() { st.CommitDiffContext() }).
-							Label(i18n.TPeek("settings_diffContextLabel")).
-							Style(s.Width(s.Fill), theme.FocusRing)
-						ui.Show(func() bool { return st.DiffContextErr.Get() != "" }, func() {
-							ui.Text(st.DiffContextErr.Get).Style(s.TextColor(s.Palette.Danger), s.FontSize(12))
+						ui.Divider().Style(s.BorderColor(theme.HairlineBorder))
+
+						// Theme row (strictly content-sized Segmented control).
+						ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(theme.Space3)).Children(func() {
+							ui.Text(i18n.TPeek("settings_themeLabel")).Style(s.FontSize(theme.TextSM), s.FontWeight(s.Semibold), s.TextColor(theme.TextPrimary))
+							ui.Segmented(
+								st.ThemeIdx,
+								i18n.TPeek("settings_themeSystem"),
+								i18n.TPeek("settings_themeLight"),
+								i18n.TPeek("settings_themeDark"),
+							).Label(i18n.TPeek("settings_themeLabel")).Style(theme.ContentFit)
+						})
+
+						ui.Divider().Style(s.BorderColor(theme.HairlineBorder))
+
+						// Language row (strictly content-sized Segmented control).
+						ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(theme.Space3)).Children(func() {
+							ui.Text(i18n.TPeek("settings_langLabel")).Style(s.FontSize(theme.TextSM), s.FontWeight(s.Semibold), s.TextColor(theme.TextPrimary))
+							ui.Segmented(
+								st.LangIdx,
+								i18n.TPeek("settings_langEn"),
+								i18n.TPeek("settings_langEs"),
+							).Label(i18n.TPeek("settings_langLabel")).Style(theme.ContentFit)
+						})
+
+						ui.Divider().Style(s.BorderColor(theme.HairlineBorder))
+
+						// Auto-snapshot switch.
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+							ui.Switch(st.AutoSnapshot, i18n.TPeek("settings_autoSnapshotLabel")).
+								Style(theme.FocusRing)
+						})
+
+						ui.Divider().Style(s.BorderColor(theme.HairlineBorder))
+
+						// Git → jj beginner hints switch.
+						ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+							ui.Switch(st.BeginnerHints, i18n.TPeek("settings_beginnerHintsLabel")).
+								Style(theme.FocusRing)
+							ui.Text(i18n.TPeek("settings_beginnerHintsHelp")).Style(theme.MutedSmall)
 						})
 					})
-				})
-			})
 
-			// Section 3: Revset Presets
-			renderSectionCard(i18n.TPeek("settings_sectionPresets"), func() {
-				ui.Dynamic(func() {
-					items := st.Presets.Get()
-					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-						for i, preset := range items {
-							idx := i
-							pText := preset
-							ui.Row().Style(
+					// Section 2: Diff
+					renderSectionCard(&diffSec, i18n.TPeek("settings_sectionDiff"), func() {
+						ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(theme.Space3)).Children(func() {
+							ui.Text(i18n.TPeek("settings_diffLayoutLabel")).Style(s.FontSize(theme.TextSM), s.FontWeight(s.Semibold), s.TextColor(theme.TextPrimary))
+							ui.Segmented(
+								st.DiffLayoutIdx,
+								i18n.TPeek("settings_diffLayoutUnified"),
+								i18n.TPeek("settings_diffLayoutSplit"),
+							).Label(i18n.TPeek("settings_diffLayoutLabel")).Style(theme.ContentFit)
+						})
+
+						ui.Divider().Style(s.BorderColor(theme.HairlineBorder))
+
+						ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space1)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(theme.Space3)).Children(func() {
+								ui.Text(i18n.TPeek("settings_diffContextLabel")).Style(s.FontSize(theme.TextSM), s.FontWeight(s.Semibold), s.TextColor(theme.TextPrimary))
+								ui.Row().Style(s.Gap(theme.Space1), s.Align(s.Center)).Children(func() {
+									stepContext := func(delta int) {
+										n, err := strconv.Atoi(strings.TrimSpace(st.DiffContextStr.Peek()))
+										if err != nil {
+											n = st.Prefs.DiffContextLines()
+										}
+										n += delta
+										if n < 0 {
+											n = 0
+										}
+										if n > 20 {
+											n = 20
+										}
+										st.DiffContextStr.Set(strconv.Itoa(n))
+										st.CommitDiffContext()
+									}
+									ui.ButtonBase().Label("Decrease context lines").Style(settingsStepperBtnStyle).OnClick(func() { stepContext(-1) }).Children(func() {
+										ui.Text("−").Style(theme.MonoSmall, s.FontWeight(s.Semibold))
+									})
+									ui.TextInput(st.DiffContextStr).
+										OnChange(func() { st.CommitDiffContext() }).
+										OnSubmit(func() { st.CommitDiffContext() }).
+										Label(i18n.TPeek("settings_diffContextLabel")).
+										Style(s.Width(64), theme.MonoTabular, theme.FocusRing)
+									ui.ButtonBase().Label("Increase context lines").Style(settingsStepperBtnStyle).OnClick(func() { stepContext(1) }).Children(func() {
+										ui.Text("+").Style(theme.MonoSmall, s.FontWeight(s.Semibold))
+									})
+								})
+							})
+							ui.Show(func() bool { return st.DiffContextErr.Get() != "" }, func() {
+								ui.Text(st.DiffContextErr.Get).Style(s.TextColor(theme.DangerBannerText), s.FontSize(theme.TextSM))
+							})
+						})
+					})
+
+					// Section 3: Revset Presets
+					renderSectionCard(&presetsSec, i18n.TPeek("settings_sectionPresets"), func() {
+						ui.Column().Style(
+							s.Width(s.Fill),
+							s.Background(theme.CanvasBG),
+							s.BorderWidth(1),
+							s.BorderColor(theme.HairlineBorder),
+							s.Radius(theme.RadiusMD),
+						).Children(func() {
+							ui.Dynamic(func() {
+								items := st.Presets.Get()
+								for i, preset := range items {
+									idx := i
+									pText := preset
+									rowStyle := s.Of(
+										s.Width(s.Fill),
+										s.Justify(s.SpaceBetween),
+										s.Align(s.Center),
+										s.Padding(theme.Space2, theme.Space3),
+										theme.RowHover,
+									)
+									if i < len(items)-1 {
+										rowStyle = s.Of(rowStyle, s.BorderWidth(0, 0, 1, 0), s.BorderColor(theme.HairlineBorder))
+									}
+									ui.Row().Style(rowStyle).Children(func() {
+										ui.Text(pText).Style(theme.MonoSmall, s.TextColor(theme.TextPrimary))
+										ui.ButtonBase().
+											Label(i18n.TfPeek("settings_presetRemove", map[string]any{"preset": pText})).
+											Style(settingsPresetRemoveBtnStyle).
+											OnClick(func() { st.RemovePreset(idx) }).
+											Children(func() {
+												icons.XS(icons.Close)
+											})
+									})
+								}
+							})
+						})
+
+						ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space2), s.Align(s.Center)).Children(func() {
+							ui.TextInput(st.PresetDraft).
+								Placeholder(i18n.TPeek("settings_presetsPlaceholder")).
+								OnSubmit(func() { st.AddPreset(st.PresetDraft.Peek()) }).
+								Label(i18n.TPeek("settings_presetsPlaceholder")).
+								Style(s.Grow(1), theme.FocusRing)
+							ui.Button(i18n.TPeek("settings_presetsAdd")).
+								Style(s.Height(28), s.Padding(0, theme.Space3), s.Radius(theme.RadiusMD)).
+								OnClick(func() { st.AddPreset(st.PresetDraft.Peek()) })
+							ui.Button(i18n.TPeek("settings_presetsReset")).
+								Style(s.Height(28), s.Padding(0, theme.Space3), s.Radius(theme.RadiusMD)).
+								OnClick(func() { st.ResetPresets() })
+						})
+					})
+
+					// Section 4: Keyboard Shortcuts
+					renderSectionCard(&keymapSec, i18n.TPeek("settings_sectionKeymap"), func() {
+						ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+							ui.Column().Style(s.Gap(2)).Children(func() {
+								ui.Text(i18n.TPeek("settings_keymapGlobalTitle")).Style(s.FontSize(theme.TextSM), s.FontWeight(s.Semibold), s.TextColor(theme.TextPrimary))
+								ui.Text(i18n.TPeek("settings_keymapGlobalHint")).Style(theme.MutedSmall)
+							})
+							ui.Button(i18n.TPeek("settings_restoreDefaults")).
+								Style(s.Height(26), s.Padding(0, theme.Space3), s.FontSize(theme.TextSM), s.Radius(theme.RadiusMD)).
+								OnClick(func() { st.RestoreDefaultKeymap() })
+						})
+
+						ui.Show(func() bool { return st.KeymapErr.Get() != "" }, func() {
+							ui.Row().Role(ui.RoleAlert).Style(
+								theme.CompactBanner(theme.DangerBannerBG, theme.DangerBannerBorder, theme.DangerBannerText),
 								s.Width(s.Fill),
-								s.Justify(s.SpaceBetween),
-								s.Align(s.Center),
-								s.Padding(4, 8),
-								s.Radius(6),
-								s.Background(s.Palette.Background),
+								s.Radius(theme.RadiusMD),
 								s.BorderWidth(1),
-								s.BorderColor(s.Palette.Border),
 							).Children(func() {
-								ui.Text(pText).Style(theme.MonoSmall)
-								ui.Button("✕").
-									Label(i18n.TfPeek("settings_presetRemove", map[string]any{"preset": pText})).
-									Style(s.Padding(2, 8), s.FontSize(11)).
-									OnClick(func() { st.RemovePreset(idx) })
-							})
-						}
-					})
-				})
-
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.TextInput(st.PresetDraft).
-						Placeholder(i18n.TPeek("settings_presetsPlaceholder")).
-						OnSubmit(func() { st.AddPreset(st.PresetDraft.Peek()) }).
-						Label(i18n.TPeek("settings_presetsPlaceholder")).
-						Style(s.Grow(1), theme.FocusRing)
-					ui.Button(i18n.TPeek("settings_presetsAdd")).
-						Style(s.Padding(6, 12)).
-						OnClick(func() { st.AddPreset(st.PresetDraft.Peek()) })
-					ui.Button(i18n.TPeek("settings_presetsReset")).
-						Style(s.Padding(6, 12)).
-						OnClick(func() { st.ResetPresets() })
-				})
-			})
-
-			// Section 4: Keyboard Shortcuts
-			renderSectionCard(i18n.TPeek("settings_sectionKeymap"), func() {
-				ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-					ui.Text(i18n.TPeek("settings_keymapGlobalTitle")).Style(s.FontSize(13), s.FontWeight(s.Semibold))
-					ui.Button(i18n.TPeek("settings_restoreDefaults")).
-						Style(s.Padding(5, 12), s.FontSize(12)).
-						OnClick(func() { st.RestoreDefaultKeymap() })
-				})
-				ui.Text(i18n.TPeek("settings_keymapGlobalHint")).Style(theme.MutedSmall)
-
-				ui.Show(func() bool { return st.KeymapErr.Get() != "" }, func() {
-					ui.Row().Role(ui.RoleAlert).Style(
-						s.Width(s.Fill),
-						s.Padding(8, 12),
-						s.Radius(6),
-						s.Background(theme.DangerBannerBG),
-						s.BorderWidth(1),
-						s.BorderColor(theme.DangerBannerBorder),
-					).Children(func() {
-						ui.Text(st.KeymapErr.Get).Style(s.TextColor(theme.DangerBannerText), s.FontSize(12), s.FontWeight(s.Semibold))
-					})
-				})
-
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					for _, spec := range keymap.SpecsForScope(keymap.ScopeGlobal) {
-						actionID := spec.ID
-						actionLabel := i18n.TPeek(spec.LabelKey)
-						sig := st.GlobalShortcuts[actionID]
-						ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(12)).Children(func() {
-							ui.Text(actionLabel).Style(s.FontSize(13), s.Grow(1))
-							ui.ShortcutRecorder(sig).
-								Label(actionLabel).
-								Placeholder(i18n.TPeek("settings_keymapRecorderPlaceholder")).
-								Validate(func(sc ui.KeyShortcut) error {
-									return st.validateGlobalShortcut(actionID, sc)
-								}).
-								Style(s.Width(210), theme.FocusRing)
-						})
-					}
-				})
-
-				ui.Column().Style(s.Width(s.Fill), s.PaddingTop(8), s.Gap(4)).Children(func() {
-					ui.Text(i18n.TPeek("settings_keymapLogTitle")).Style(s.FontSize(13), s.FontWeight(s.Semibold))
-					ui.Text(i18n.TPeek("settings_keymapLogHint")).Style(theme.MutedSmall)
-				})
-
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					for _, spec := range keymap.SpecsForScope(keymap.ScopeLogList) {
-						specID := spec.ID
-						actionLabel := i18n.TPeek(spec.LabelKey)
-						clearLabel := fmt.Sprintf("%s %s", i18n.TPeek("settings_keymapClear"), actionLabel)
-
-						ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
-							ui.Text(actionLabel).Style(s.FontSize(13), s.Grow(1))
-							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-								var btnEl ui.Element
-								btnEl = ui.Button(func() string {
-									_ = st.KeymapVersion.Get()
-									if st.SingleCapturingID.Get() == specID {
-										return i18n.T("settings_keymapRecording")
-									}
-									sk := st.Keymap.Single(specID)
-									if sk.IsZero() {
-										return i18n.T("settings_keymapUnbound")
-									}
-									return sk.Format()
-								}).
-									Label(actionLabel).
-									Ref(&btnEl).
-									Style(s.Width(130), theme.MonoSmall, theme.FocusRing).
-									OnClick(func() {
-										st.KeymapErr.Set("")
-										st.SingleCapturingID.Set(specID)
-										btnEl.Focus()
-									}).
-									OnFocusLeave(func() {
-										if st.SingleCapturingID.Peek() == specID {
-											st.SingleCapturingID.Set("")
-										}
-									}).
-									OnKey(func(ev ui.KeyEvent) bool {
-										return st.handleSingleCaptureKey(specID, ev)
-									})
-
-								ui.Button(i18n.TPeek("settings_keymapClear")).
-									Label(clearLabel).
-									Style(s.Padding(4, 10), s.FontSize(11)).
-									OnClick(func() {
-										if st.SingleCapturingID.Peek() == specID {
-											st.SingleCapturingID.Set("")
-										}
-										_ = st.SetSingleBinding(specID, keymap.SingleKey{})
-									})
+								icons.SM(icons.AlertTriangle).Style(s.Shrink(0))
+								ui.Text(st.KeymapErr.Get).Style(s.TextColor(theme.DangerBannerText), s.FontSize(theme.TextSM), s.FontWeight(s.Semibold))
 							})
 						})
-					}
+
+						ui.Column().Style(
+							s.Width(s.Fill),
+							s.Background(theme.CanvasBG),
+							s.BorderWidth(1),
+							s.BorderColor(theme.HairlineBorder),
+							s.Radius(theme.RadiusMD),
+						).Children(func() {
+							globalSpecs := keymap.SpecsForScope(keymap.ScopeGlobal)
+							for i, spec := range globalSpecs {
+								actionID := spec.ID
+								actionLabel := i18n.TPeek(spec.LabelKey)
+								sig := st.GlobalShortcuts[actionID]
+								rowStyle := s.Of(
+									s.Width(s.Fill),
+									s.Justify(s.SpaceBetween),
+									s.Align(s.Center),
+									s.Padding(theme.Space2, theme.Space3),
+									s.Gap(theme.Space3),
+								)
+								if i < len(globalSpecs)-1 {
+									rowStyle = s.Of(rowStyle, s.BorderWidth(0, 0, 1, 0), s.BorderColor(theme.HairlineBorder))
+								}
+								ui.Row().Style(rowStyle).Children(func() {
+									ui.Text(actionLabel).Style(s.FontSize(theme.TextSM), s.Grow(1), s.TextColor(theme.TextPrimary))
+									ui.ShortcutRecorder(sig).
+										Label(actionLabel).
+										Placeholder(i18n.TPeek("settings_keymapRecorderPlaceholder")).
+										Validate(func(sc ui.KeyShortcut) error {
+											return st.validateGlobalShortcut(actionID, sc)
+										}).
+										Style(s.Width(200), theme.FocusRing)
+								})
+							}
+						})
+
+						ui.Column().Style(s.Width(s.Fill), s.PaddingTop(theme.Space2), s.Gap(2)).Children(func() {
+							ui.Text(i18n.TPeek("settings_keymapLogTitle")).Style(s.FontSize(theme.TextSM), s.FontWeight(s.Semibold), s.TextColor(theme.TextPrimary))
+							ui.Text(i18n.TPeek("settings_keymapLogHint")).Style(theme.MutedSmall)
+						})
+
+						ui.Column().Style(
+							s.Width(s.Fill),
+							s.Background(theme.CanvasBG),
+							s.BorderWidth(1),
+							s.BorderColor(theme.HairlineBorder),
+							s.Radius(theme.RadiusMD),
+						).Children(func() {
+							logSpecs := keymap.SpecsForScope(keymap.ScopeLogList)
+							for i, spec := range logSpecs {
+								specID := spec.ID
+								actionLabel := i18n.TPeek(spec.LabelKey)
+								clearLabel := fmt.Sprintf("%s %s", i18n.TPeek("settings_keymapClear"), actionLabel)
+								rowStyle := s.Of(
+									s.Width(s.Fill),
+									s.Justify(s.SpaceBetween),
+									s.Align(s.Center),
+									s.Padding(theme.Space2, theme.Space3),
+									s.Gap(theme.Space2),
+								)
+								if i < len(logSpecs)-1 {
+									rowStyle = s.Of(rowStyle, s.BorderWidth(0, 0, 1, 0), s.BorderColor(theme.HairlineBorder))
+								}
+								ui.Row().Style(rowStyle).Children(func() {
+									ui.Text(actionLabel).Style(s.FontSize(theme.TextSM), s.Grow(1), s.TextColor(theme.TextPrimary))
+									ui.Row().Style(s.Gap(theme.Space2), s.Align(s.Center)).Children(func() {
+										var btnEl ui.Element
+										btnEl = ui.Button(func() string {
+											_ = st.KeymapVersion.Get()
+											if st.SingleCapturingID.Get() == specID {
+												return i18n.T("settings_keymapRecording")
+											}
+											sk := st.Keymap.Single(specID)
+											if sk.IsZero() {
+												return i18n.T("settings_keymapUnbound")
+											}
+											return sk.Format()
+										}).
+											Label(actionLabel).
+											Ref(&btnEl).
+											Style(
+												s.MinWidth(108),
+												s.Height(26),
+												s.Padding(0, theme.Space2),
+												s.Radius(theme.RadiusSM),
+												theme.MonoSmall,
+												s.When(func() bool { return st.SingleCapturingID.Get() == specID }, s.Of(
+													s.Background(theme.RowSelectedBG),
+													s.BorderColor(theme.Accent),
+													s.TextColor(theme.AccentLink),
+												)),
+												theme.FocusRing,
+											).
+											OnClick(func() {
+												st.KeymapErr.Set("")
+												st.SingleCapturingID.Set(specID)
+												btnEl.Focus()
+											}).
+											OnFocusLeave(func() {
+												if st.SingleCapturingID.Peek() == specID {
+													st.SingleCapturingID.Set("")
+												}
+											}).
+											OnKey(func(ev ui.KeyEvent) bool {
+												return st.handleSingleCaptureKey(specID, ev)
+											})
+
+										ui.Button(i18n.TPeek("settings_keymapClear")).
+											Label(clearLabel).
+											Style(s.Height(26), s.Padding(0, theme.Space2), s.FontSize(theme.TextXS), s.Radius(theme.RadiusSM)).
+											OnClick(func() {
+												if st.SingleCapturingID.Peek() == specID {
+													st.SingleCapturingID.Set("")
+												}
+												_ = st.SetSingleBinding(specID, keymap.SingleKey{})
+											})
+									})
+								})
+							}
+						})
+					})
 				})
 			})
 		})
 	})
 }
 
-func renderSectionCard(title string, body func()) {
-	ui.Column().Style(theme.CardStyle, s.Width(s.Fill), s.Gap(10)).Children(func() {
-		ui.Text(title).Role(ui.RoleHeading).Style(s.FontSize(15), s.FontWeight(s.Bold))
+func renderSectionCard(ref *ui.Element, title string, body func()) {
+	col := ui.Column().Style(
+		s.Width(s.Fill),
+		s.Gap(theme.Space3),
+		s.Padding(theme.Space4),
+		s.Background(theme.SurfaceBG),
+		s.BorderWidth(1),
+		s.BorderColor(theme.HairlineBorder),
+		s.Radius(theme.RadiusLG),
+	)
+	if ref != nil {
+		col.Ref(ref)
+	}
+	col.Children(func() {
+		ui.Text(title).Role(ui.RoleHeading).Style(theme.HeadingMD, s.TextColor(theme.TextPrimary))
 		body()
 	})
 }
