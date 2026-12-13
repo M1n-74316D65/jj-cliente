@@ -325,3 +325,79 @@ jobs:
           path: ${{ runner.temp }}/release-linux-${{ matrix.arch }}
           retention-days: 30
           if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    if: github.ref_type == 'tag'
+    needs: [package-macos, package-windows, package-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: ${{ runner.temp }}/artifacts
+
+      - name: Assemble release assets and unified SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          dist="${RUNNER_TEMP}/release-assets"
+          mkdir -p "$dist"
+
+          for dir in "${RUNNER_TEMP}"/artifacts/jj-cliente-*; do
+            [ -d "$dir" ] || continue
+            platform_tag="$(basename "$dir")"
+            platform_tag="${platform_tag#jj-cliente-}"
+            for f in "$dir"/*; do
+              [ -f "$f" ] || continue
+              base="$(basename "$f")"
+              if [ "$base" = "SHA256SUMS.txt" ]; then
+                continue
+              fi
+              dest_name="$base"
+              if [ "$base" = "PKGBUILD" ]; then
+                dest_name="PKGBUILD-${platform_tag}"
+              elif [ -e "${dist}/${dest_name}" ]; then
+                stem="${base%.*}"
+                ext="${base##*.}"
+                if [ "$stem" != "$base" ]; then
+                  dest_name="${stem}-${platform_tag}.${ext}"
+                else
+                  dest_name="${base}-${platform_tag}"
+                fi
+              fi
+              cp -f "$f" "${dist}/${dest_name}"
+            done
+          done
+
+          (
+            cd "$dist"
+            LC_ALL=C sha256sum * | sort -k2 > SHA256SUMS.txt
+          )
+          ls -lh "$dist"
+          cat "${dist}/SHA256SUMS.txt"
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          dist="${RUNNER_TEMP}/release-assets"
+          prerelease_flag=()
+          if [[ "$TAG_NAME" == *-* ]]; then
+            prerelease_flag+=(--prerelease)
+          fi
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "${dist}"/* --clobber
+          else
+            gh release create "$TAG_NAME" "${dist}"/* \
+              --verify-tag \
+              --title "jj-cliente ${TAG_NAME}" \
+              --generate-notes \
+              "${prerelease_flag[@]}"
+          fi
